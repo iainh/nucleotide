@@ -20,7 +20,7 @@
 
     ghostty = {
       # Must match GHOSTTY_COMMIT in the pinned libghostty-vt-sys build script.
-      url = "github:ghostty-org/ghostty/521cf2c5d30bd48028ca61546c64e7913764073d";
+      url = "github:ghostty-org/ghostty/573c4a21e02311ae87844af26b6a7a179f82858e";
       flake = false;
     };
 
@@ -87,9 +87,9 @@
         # cargo-zigbuild's wrapper prepends its own Zig to PATH, so pin that
         # dependency too rather than relying on the shell's compiler ordering.
         cargoZigbuild = pkgs.cargo-zigbuild.override { zig = remoteHelperZig; };
-        ghosttyZigDeps = pkgs.callPackage "${ghostty}/build.zig.zon.nix" {
+        ghosttyZigDeps = pkgs.callPackage "${ghostty}/deps/packages.nix" {
           zig_0_17 = zig_0_17_0;
-          name = "ghostty-cache-521cf2c5";
+          name = "ghostty-cache-573c4a21";
         };
 
         # Keep Nix's cc wrapper so library paths and SDK flags are preserved,

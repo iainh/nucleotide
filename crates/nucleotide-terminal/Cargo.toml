@@ -16,9 +16,9 @@ build = "build.rs"
 tokio.workspace = true
 anyhow.workspace = true
 portable-pty = "0.9"
-# Keep both bindings on the same revision; this pins Ghostty with Zig 0.17 support.
-libghostty-vt = { git = "https://github.com/uzaaft/libghostty-rs", rev = "9ede35b8ea94a55ed3608408d67e102883129f1e", default-features = false, optional = true }
-libghostty-vt-sys = { git = "https://github.com/uzaaft/libghostty-rs", rev = "9ede35b8ea94a55ed3608408d67e102883129f1e", optional = true }
+# Keep both bindings on the same revision; this pins Ghostty vt-1.0.2 (Zig 0.17).
+libghostty-vt = { git = "https://github.com/uzaaft/libghostty-rs", rev = "4466c0f45f51f964f86d1974a50502dbec7cb0de", default-features = false, optional = true }
+libghostty-vt-sys = { git = "https://github.com/uzaaft/libghostty-rs", rev = "4466c0f45f51f964f86d1974a50502dbec7cb0de", optional = true }
 
 [features]
 default = []

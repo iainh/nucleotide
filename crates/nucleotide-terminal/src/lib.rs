@@ -1145,10 +1145,12 @@ pub mod engine {
     };
     use crate::session::MouseInput;
     use libghostty_vt::Terminal;
+    use libghostty_vt::color::{PaletteIndex, Rgb as RgbColor};
+    use libghostty_vt::grid_ref::TrackedGridRef;
+    use libghostty_vt::mode::Mode;
+    use libghostty_vt::point::{Coordinate as PointCoordinate, Point, Space as PointSpace};
     use libghostty_vt::render::{CellIterator, RenderState, RowIterator};
-    use libghostty_vt::screen::TrackedGridRef;
-    use libghostty_vt::style::{PaletteIndex, RgbColor, Style, StyleColor, Underline};
-    use libghostty_vt::terminal::{Point, PointCoordinate, PointSpace};
+    use libghostty_vt::style::{Style, StyleColor, Underline};
     use std::io::Write;
     use std::sync::{Arc, Mutex};
 
@@ -1210,11 +1212,10 @@ pub mod engine {
         }
 
         pub fn paste(&mut self, text: &str) {
-            let bracketed = self.terminal.as_ref().is_some_and(|terminal| {
-                terminal
-                    .mode(libghostty_vt::terminal::Mode::BRACKETED_PASTE)
-                    .unwrap_or(false)
-            });
+            let bracketed = self
+                .terminal
+                .as_ref()
+                .is_some_and(|terminal| terminal.mode(Mode::BRACKETED_PASTE).unwrap_or(false));
             let mut data = text.as_bytes().to_vec();
             let mut encoded = vec![0; data.len() + 12];
             if let Ok(len) = libghostty_vt::paste::encode(&mut data, bracketed, &mut encoded) {
@@ -1237,28 +1238,27 @@ pub mod engine {
                 x: input.position.0,
                 y: input.position.1,
             };
-            if !terminal
-                .mode(libghostty_vt::terminal::Mode::SGR_PIXELS_MOUSE)
-                .unwrap_or(false)
-            {
+            if !terminal.mode(Mode::SGR_PIXELS_MOUSE).unwrap_or(false) {
                 // The encoder's geometry is integral; preserve cell boundaries
                 // when the rendered font metrics have fractional widths.
                 position.x *= cell_width as f32 / input.cell_size.0.max(1.0);
                 position.y *= cell_height as f32 / input.cell_size.1.max(1.0);
             }
-            encoder
-                .set_options_from_terminal(terminal)
-                .set_size(mouse::EncoderSize {
-                    screen_width: u32::from(self.cols) * cell_width,
-                    screen_height: u32::from(self.rows) * cell_height,
-                    cell_width,
-                    cell_height,
-                    padding_top: 0,
-                    padding_bottom: 0,
-                    padding_left: 0,
-                    padding_right: 0,
-                })
-                .set_any_button_pressed(input.any_button_pressed);
+            encoder.set_options_from_terminal(terminal);
+            let size = mouse::EncoderSize {
+                screen_width: u32::from(self.cols) * cell_width,
+                screen_height: u32::from(self.rows) * cell_height,
+                cell_width,
+                cell_height,
+                padding_top: 0,
+                padding_bottom: 0,
+                padding_left: 0,
+                padding_right: 0,
+            };
+            if encoder.set_size(size).is_err() {
+                return;
+            }
+            encoder.set_any_button_pressed(input.any_button_pressed);
             event
                 .set_action(input.action)
                 .set_button(input.button)
@@ -1293,15 +1293,9 @@ pub mod engine {
             let snapshot = render_state.update(terminal).ok()?;
             let cols = snapshot.cols().unwrap_or(self.cols).max(1);
             let rows_len = snapshot.rows().unwrap_or(self.rows).max(1);
-            let alternate_screen = terminal
-                .mode(libghostty_vt::terminal::Mode::ALT_SCREEN)
-                .unwrap_or(false)
-                || terminal
-                    .mode(libghostty_vt::terminal::Mode::ALT_SCREEN_LEGACY)
-                    .unwrap_or(false)
-                || terminal
-                    .mode(libghostty_vt::terminal::Mode::ALT_SCREEN_SAVE)
-                    .unwrap_or(false);
+            let alternate_screen = terminal.mode(Mode::ALT_SCREEN).unwrap_or(false)
+                || terminal.mode(Mode::ALT_SCREEN_LEGACY).unwrap_or(false)
+                || terminal.mode(Mode::ALT_SCREEN_SAVE).unwrap_or(false);
             let origin = PointCoordinate { x: 0, y: 0 };
             // History length alone misses pruning and growth in the same batch.
             // A tracked oldest-row reference detects coordinate rebasing/reset.
@@ -1383,13 +1377,9 @@ pub mod engine {
                 scroll_request_id: self.scroll_request_id,
                 selection_epoch: self.selection_epoch,
                 input_mode: TerminalInputMode {
-                    application_cursor: terminal
-                        .mode(libghostty_vt::terminal::Mode::DECCKM)
-                        .unwrap_or(false),
+                    application_cursor: terminal.mode(Mode::DECCKM).unwrap_or(false),
                     alternate_screen,
-                    alternate_scroll: terminal
-                        .mode(libghostty_vt::terminal::Mode::ALT_SCROLL)
-                        .unwrap_or(false),
+                    alternate_scroll: terminal.mode(Mode::ALT_SCROLL).unwrap_or(false),
                     mouse_mode: terminal.is_mouse_tracking().unwrap_or(false),
                 },
             }))
@@ -1441,7 +1431,7 @@ pub mod engine {
                 // Nucleotide's view model uses positive deltas for larger
                 // display offsets, i.e. scrolling up into history. Ghostty's
                 // viewport delta uses the opposite sign.
-                terminal.scroll_viewport(libghostty_vt::terminal::ScrollViewport::Delta(
+                let _ = terminal.scroll_viewport(libghostty_vt::terminal::ScrollViewport::Delta(
                     -(delta as isize),
                 ));
             }
@@ -1600,6 +1590,40 @@ pub mod engine {
             engine.feed_bytes(b"\x1b[?2004h");
             engine.paste("a\nb\x1b[201~");
             assert_eq!(&*output.lock().unwrap(), b"\x1b[200~a\nb [201~\x1b[201~");
+        }
+
+        #[test]
+        fn mouse_press_is_encoded_only_when_the_program_tracks_the_mouse() {
+            struct Capture(Arc<Mutex<Vec<u8>>>);
+            impl Write for Capture {
+                fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                    self.0.lock().unwrap().extend_from_slice(bytes);
+                    Ok(bytes.len())
+                }
+                fn flush(&mut self) -> std::io::Result<()> {
+                    Ok(())
+                }
+            }
+            let output = Arc::new(Mutex::new(Vec::new()));
+            let writer: Box<dyn Write + Send> = Box::new(Capture(output.clone()));
+            let mut engine = Engine::new(10, 4, Some(Arc::new(Mutex::new(Some(writer)))));
+            // Fractional cell widths come from real font metrics; the press
+            // lands inside column 3, row 2 (zero-based).
+            let press = MouseInput {
+                action: crate::session::MouseAction::Press,
+                button: Some(crate::session::MouseButton::Left),
+                modifiers: crate::session::MouseModifiers::empty(),
+                position: (3.0 * 8.5 + 1.0, 2.0 * 17.0 + 1.0),
+                cell_size: (8.5, 17.0),
+                any_button_pressed: false,
+            };
+
+            engine.mouse_input(press.clone());
+            assert!(output.lock().unwrap().is_empty());
+
+            engine.feed_bytes(b"\x1b[?1000h\x1b[?1006h");
+            engine.mouse_input(press);
+            assert_eq!(&*output.lock().unwrap(), b"\x1b[<0;4;3M");
         }
 
         #[test]

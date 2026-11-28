@@ -52,17 +52,17 @@
     "ghostty": {
       "flake": false,
       "locked": {
-        "lastModified": 1792594102,
-        "narHash": "sha256-TKWQK2zmv1zwoUasT9ESAZX3xulgmVX5AvGj0hBS7NI=",
+        "lastModified": 1795542927,
+        "narHash": "sha256-/l6pAeGSLe2+ttGl/GvJJzXdHP8rg6wPhuKeyQ42QAo=",
         "owner": "ghostty-org",
         "repo": "ghostty",
-        "rev": "521cf2c5d30bd48028ca61546c64e7913764073d",
+        "rev": "573c4a21e02311ae87844af26b6a7a179f82858e",
         "type": "github"
       },
       "original": {
         "owner": "ghostty-org",
         "repo": "ghostty",
-        "rev": "521cf2c5d30bd48028ca61546c64e7913764073d",
+        "rev": "573c4a21e02311ae87844af26b6a7a179f82858e",
         "type": "github"
       }
     },
