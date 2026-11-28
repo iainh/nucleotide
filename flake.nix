@@ -778,9 +778,17 @@
                 ]
                 ++ lib.optionals stdenv.isDarwin [
                   darwin.DarwinTools
-                  # Ghostty needs Apple's nmedit, which Nix's SDK and xcbuild
-                  # do not provide. Scope host Xcode discovery to xcrun so the
-                  # rest of the shell retains Nix's compiler and SDK settings.
+                  # Ghostty's build runs `/usr/bin/xcrun nmedit`. With
+                  # DEVELOPER_DIR set to Nix's SDK, which has no nmedit, xcrun
+                  # falls back to PATH, so provide cctools' nmedit there.
+                  # Expose only nmedit: the rest of cctools would shadow ar,
+                  # nm and strip.
+                  (pkgs.runCommand "nmedit" { } ''
+                    mkdir -p $out/bin
+                    ln -s ${darwin.cctools}/bin/nmedit $out/bin/nmedit
+                  '')
+                  # Find host Xcode tools (metal, notarytool) through xcrun
+                  # while the rest of the shell keeps Nix's compiler and SDK.
                   (pkgs.writeShellScriptBin "xcrun" ''
                     exec /usr/bin/env -u DEVELOPER_DIR /usr/bin/xcrun "$@"
                   '')
