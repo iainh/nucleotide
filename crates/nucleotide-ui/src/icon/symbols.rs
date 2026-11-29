@@ -16,6 +16,7 @@ pub(super) fn lookup(path: &str) -> Option<Symbol> {
     let name = path.strip_prefix("icons/")?.strip_suffix(".svg")?;
     let (macos, windows) = match name {
         "close" => ("xmark", '\u{e711}'),
+        "window-close" => ("xmark", '\u{e8bb}'),
         "window-minimize" => ("minus", '\u{e921}'),
         "window-maximize" => ("square", '\u{e922}'),
         "window-restore" => ("square.on.square", '\u{e923}'),

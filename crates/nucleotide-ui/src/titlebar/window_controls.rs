@@ -26,7 +26,7 @@ impl WindowControlType {
             WindowControlType::Minimize => "icons/window-minimize.svg",
             WindowControlType::Restore => "icons/window-restore.svg",
             WindowControlType::Maximize => "icons/window-maximize.svg",
-            WindowControlType::Close => "icons/close.svg",
+            WindowControlType::Close => "icons/window-close.svg",
         }
     }
 
