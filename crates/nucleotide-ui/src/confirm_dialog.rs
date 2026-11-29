@@ -391,7 +391,7 @@ impl Render for ConfirmDialogView {
                 })
                 .w(width)
                 .when(windows_system, |this| {
-                    this.overflow_hidden().font_family("Segoe UI Variable")
+                    this.overflow_hidden().font_family(".SystemUIFont")
                 })
                 .when(!windows_system, |this| this.p(tokens.sizes.space_5))
                 .flex()

@@ -16,7 +16,7 @@ use crate::actions::menu::{
 use crate::menu::{APP_MENU_BAR_CONTEXT, PopupMenu};
 
 #[cfg(target_os = "windows")]
-const WINDOWS_UI_FONT_FAMILY: &str = "Segoe UI Variable";
+const WINDOWS_UI_FONT_FAMILY: &str = ".SystemUIFont";
 
 #[derive(Clone)]
 struct MenuEntry {

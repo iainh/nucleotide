@@ -44,7 +44,7 @@ const WINDOWS_CONTROL_HORIZONTAL_PADDING: f32 = 0.0;
 #[cfg(target_os = "windows")]
 const WINDOWS_CONTROL_RIGHT_INSET: f32 = 0.0;
 #[cfg(target_os = "windows")]
-const WINDOWS_UI_FONT_FAMILY: &str = "Segoe UI Variable";
+const WINDOWS_UI_FONT_FAMILY: &str = ".SystemUIFont";
 
 const TITLEBAR_ACTION_LANE_WIDTH: f32 = 32.0;
 const TITLEBAR_ACTION_RIGHT_INSET: f32 = 8.0;
