@@ -31,5 +31,16 @@ fn main() {
         embed_resource::compile(rc_file, embed_resource::NONE)
             .manifest_optional()
             .unwrap();
+
+        // helix-term's build script links its own icon as `-l dylib=resource`,
+        // which collides with our icon (GPUI loads icon ID 1). This crate's
+        // search paths come first, so an empty `resource.lib` here replaces it.
+        let out_dir = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
+        let shadow_rc = out_dir.join("resource.rc");
+        std::fs::write(&shadow_rc, "").unwrap();
+        embed_resource::compile(&shadow_rc, embed_resource::NONE)
+            .manifest_optional()
+            .unwrap();
+        println!("cargo:rustc-link-search=native={}", out_dir.display());
     }
 }
