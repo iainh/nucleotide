@@ -1232,6 +1232,43 @@ async fn jump_to_lsp_location_maps_external_remote_native_path_to_same_remote(
     assert!(!display_path.exists());
 }
 
+#[gpui::test]
+fn swapped_language_loaders_use_the_current_theme_scopes(cx: &mut gpui::TestAppContext) {
+    let app = new_test_application(cx);
+    let default_lang_loader = || {
+        Arc::new(
+            syntax::Loader::new(
+                helix_loader::config::default_lang_config()
+                    .try_into()
+                    .unwrap(),
+            )
+            .unwrap(),
+        )
+    };
+
+    app.update(cx, |app, _cx| {
+        let theme = app.editor.theme_loader.default();
+        app.editor.set_theme(theme).unwrap();
+
+        app.apply_remote_language_loader(default_lang_loader());
+        assert_eq!(
+            **app.editor.syn_loader.load().scopes(),
+            app.editor.theme.scopes()
+        );
+
+        // A theme change while remote reaches only the remote loader.
+        let theme = app.editor.theme_loader.base16_default();
+        assert_ne!(theme.scopes(), app.editor.theme.scopes());
+        app.editor.set_theme(theme).unwrap();
+        let client_loader = app.client_language_loader.take().unwrap();
+        app.replace_language_loader(client_loader);
+        assert_eq!(
+            **app.editor.syn_loader.load().scopes(),
+            app.editor.theme.scopes()
+        );
+    });
+}
+
 fn init_git_repo(root: &Path) {
     run_git(root, &["init"]);
     run_git(root, &["config", "user.email", "nucleotide@example.test"]);

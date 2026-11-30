@@ -1132,6 +1132,9 @@ impl Application {
     /// Swaps the language config and re-detects open documents' languages against it, so
     /// their language servers and highlighting follow the new config.
     fn replace_language_loader(&mut self, loader: Arc<syntax::Loader>) {
+        // Grammars map captures to the theme's scopes, which `Editor::set_theme` sets only on
+        // the loader installed at the time; without them nothing is highlighted.
+        loader.set_scopes(self.editor.theme.scopes().to_vec());
         self.editor.syn_loader.store(loader);
         let loader = self.editor.syn_loader.load();
         for document in self.editor.documents.values_mut() {
