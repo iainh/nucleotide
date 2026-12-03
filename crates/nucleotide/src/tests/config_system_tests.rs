@@ -128,6 +128,8 @@ mod tests {
             ("nucleotide-silk-light", 0xfafaf6, 0xf1f2ed),
             ("nucleotide-sandcastle", 0xfaf7f1, 0xf1e9da),
             ("nucleotide-2026-light", 0xffffff, 0xfafafd),
+            ("nucleotide-platinum", 0xffffff, 0xdddddd),
+            ("nucleotide-platinum-dark", 0x1e1e1e, 0x262626),
         ] {
             let theme = loader.load(name).unwrap();
             let color = |color| nucleotide_ui::theme_utils::color_to_hsla(color).unwrap();

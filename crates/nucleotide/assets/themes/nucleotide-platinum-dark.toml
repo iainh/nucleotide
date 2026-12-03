@@ -1,0 +1,48 @@
+# Nucleotide Platinum Dark Theme
+# Author: Nucleotide contributors
+# License: MPL-2.0
+# Compatibility: This theme was created for Nucleotide but is fully compatible with Helix.
+#
+# Mac OS 9 Platinum with a dark text window: charcoal panes and chrome
+# with softened classic Macintosh syntax colours.
+inherits = "nucleotide-platinum"
+
+[palette]
+editor_bg = "#1E1E1E"
+chrome = "#262626"
+statusbar = "#333333"
+panel = "#2A2A2A"
+panel_high = "#333333"
+line_highlight = "#2C2C2C"
+border = "#3C3C3C"
+border_strong = "#5A5A5A"
+indent_guide = "#2E2E2E"
+selection = "#44448A"
+find_match = "#5A4A1A"
+bracket_match = "#44448A"
+highlight = "#6666CC"
+highlight_fg = "#FFFFFF"
+cursor = "#E6C84A"
+
+foreground = "#E0E0E0"
+punctuation = "#C8C8C8"
+muted = "#A0A0A0"
+line_number = "#8C8C8C"
+statusbar_fg = "#E0E0E0"
+statusbar_muted = "#A0A0A0"
+
+keyword = "#E6C84A"
+string = "#1FB714"
+comment = "#A0A0A0"
+number = "#FF6402"
+type = "#02ABEA"
+function = "#FFFFFF"
+macro = "#DE7AB4"
+link = "#9999FF"
+
+error = "#FF6060"
+warning = "#FF9933"
+info = "#9999FF"
+vcs_added = "#1FB714"
+vcs_modified = "#E6C84A"
+vcs_deleted = "#FF6060"

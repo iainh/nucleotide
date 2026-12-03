@@ -1,0 +1,164 @@
+# Nucleotide Platinum Theme
+# Author: Nucleotide contributors
+# License: MPL-2.0
+# Compatibility: This theme was created for Nucleotide but is fully compatible with Helix.
+#
+# Inspired by the Mac OS 9 Platinum appearance: grey bevelled chrome, white
+# text windows and syntax drawn from the classic Macintosh 16-colour palette.
+# nucleotide-platinum-dark inherits these mappings and swaps the palette.
+
+attribute = "macro"
+keyword = { fg = "keyword", modifiers = ["bold"] }
+"keyword.directive" = "macro"
+namespace = "foreground"
+punctuation = "punctuation"
+"punctuation.delimiter" = "punctuation"
+operator = "punctuation"
+special = "macro"
+variable = "foreground"
+"variable.other.member" = "foreground"
+"variable.parameter" = "foreground"
+"variable.builtin" = "keyword"
+type = "type"
+"type.builtin" = "type"
+"type.parameter" = "type"
+constructor = "type"
+function = { fg = "function", modifiers = ["bold"] }
+"function.macro" = "macro"
+"function.builtin" = { fg = "function", modifiers = ["bold"] }
+tag = "keyword"
+comment = { fg = "comment", modifiers = ["italic"] }
+"comment.block.documentation" = { fg = "comment", modifiers = ["italic"] }
+"comment.line.documentation" = { fg = "comment", modifiers = ["italic"] }
+constant = "number"
+"constant.builtin" = "number"
+"constant.numeric" = "number"
+"constant.character" = "string"
+"constant.character.escape" = { fg = "macro", modifiers = ["bold"] }
+string = "string"
+"string.regexp" = "string"
+"string.special.url" = { fg = "link", modifiers = ["underlined"] }
+label = "macro"
+module = "foreground"
+tabstop = { modifiers = ["italic"], bg = "panel" }
+
+"markup.heading" = { fg = "keyword", modifiers = ["bold"] }
+"markup.bold" = { fg = "foreground", modifiers = ["bold"] }
+"markup.italic" = { fg = "foreground", modifiers = ["italic"] }
+"markup.strikethrough" = { modifiers = ["crossed_out"] }
+"markup.link.url" = { fg = "link", modifiers = ["underlined"] }
+"markup.link.text" = "type"
+"markup.raw" = "string"
+"markup.quote" = "comment"
+"markup.list" = "number"
+"markup.normal.completion" = "foreground"
+"markup.normal.hover" = "foreground"
+
+"diff.plus" = "vcs_added"
+"diff.minus" = "vcs_deleted"
+"diff.delta" = "vcs_modified"
+
+"ui.background" = { fg = "foreground", bg = "editor_bg" }
+"ui.background.separator" = { fg = "border", bg = "border" }
+"ui.linenr" = { fg = "line_number", bg = "editor_bg" }
+"ui.linenr.selected" = { fg = "foreground", bg = "editor_bg" }
+"ui.gutter" = { bg = "editor_bg" }
+"ui.gutter.selected" = { bg = "line_highlight" }
+"ui.statusline" = { fg = "statusbar_fg", bg = "statusbar" }
+"ui.statusline.inactive" = { fg = "statusbar_muted", bg = "statusbar" }
+"ui.bufferline" = { fg = "muted", bg = "chrome" }
+"ui.bufferline.active" = { fg = "foreground", bg = "editor_bg" }
+"ui.bufferline.inactive" = { fg = "muted", bg = "chrome" }
+"ui.popup" = { fg = "foreground", bg = "panel" }
+"ui.window" = { fg = "border", bg = "chrome" }
+"ui.help" = { fg = "highlight_fg", bg = "highlight" }
+"ui.text" = { fg = "foreground" }
+"ui.text.focus" = { fg = "foreground" }
+"ui.text.inactive" = "muted"
+"ui.text.directory" = { fg = "link" }
+"ui.virtual" = { fg = "muted" }
+"ui.virtual.ruler" = { bg = "panel_high" }
+"ui.virtual.jump-label" = { fg = "error", modifiers = ["bold"] }
+"ui.virtual.indent-guide" = { fg = "indent_guide" }
+"ui.virtual.inlay-hint" = { fg = "muted" }
+"ui.virtual.inlay-hint.parameter" = { fg = "muted" }
+"ui.virtual.inlay-hint.type" = { fg = "muted" }
+
+"ui.selection" = { fg = "foreground", bg = "selection" }
+"ui.selection.primary" = { fg = "foreground", bg = "selection" }
+"ui.cursor" = { fg = "editor_bg", bg = "cursor" }
+"ui.cursor.select" = { fg = "editor_bg", bg = "cursor" }
+"ui.cursor.insert" = { bg = "cursor" }
+"ui.cursor.primary.select" = { fg = "editor_bg", bg = "cursor" }
+"ui.cursor.primary.insert" = { bg = "cursor" }
+"ui.cursor.match" = { fg = "foreground", bg = "bracket_match" }
+"ui.cursorline.primary" = { bg = "line_highlight" }
+"ui.highlight" = { bg = "line_highlight" }
+"ui.highlight.frameline" = { bg = "panel_high" }
+"ui.highlight.search" = { fg = "foreground", bg = "selection" }
+"ui.highlight.search.current" = { fg = "foreground", bg = "find_match" }
+"ui.debug" = { fg = "link" }
+"ui.debug.breakpoint" = { fg = "error" }
+"ui.menu" = { fg = "foreground", bg = "panel" }
+"ui.menu.selected" = { fg = "highlight_fg", bg = "highlight" }
+"ui.menu.scroll" = { fg = "foreground", bg = "border_strong" }
+"ui.menu.separator" = { fg = "border", bg = "border" }
+"ui.focus" = { fg = "highlight", bg = "highlight" }
+
+"diagnostic.hint" = { underline = { color = "muted", style = "curl" } }
+"diagnostic.info" = { underline = { color = "info", style = "curl" } }
+"diagnostic.warning" = { underline = { color = "warning", style = "curl" } }
+"diagnostic.error" = { underline = { color = "error", style = "curl" } }
+"diagnostic.unnecessary" = { modifiers = ["dim"] }
+"diagnostic.deprecated" = { modifiers = ["crossed_out"] }
+
+warning = "warning"
+error = "error"
+info = "info"
+hint = "muted"
+
+rainbow = ["keyword", "string", "type", "number", "macro", "comment"]
+
+[palette]
+# Platinum surfaces: white text windows inside light grey chrome.
+editor_bg = "#FFFFFF"
+chrome = "#DDDDDD"
+statusbar = "#DDDDDD"
+panel = "#EEEEEE"
+panel_high = "#E4E4E4"
+line_highlight = "#FFFFE0"
+border = "#AAAAAA"
+border_strong = "#888888"
+indent_guide = "#E8E8E8"
+selection = "#CCCCFF"
+find_match = "#FFFF99"
+bracket_match = "#CCCCFF"
+highlight = "#6666CC"
+highlight_fg = "#FFFFFF"
+cursor = "#000000"
+
+# Text.
+foreground = "#000000"
+punctuation = "#333333"
+muted = "#555555"
+line_number = "#666666"
+statusbar_fg = "#000000"
+statusbar_muted = "#555555"
+
+# Syntax from the classic Macintosh palette, darkened where needed for contrast.
+keyword = "#0000D4"
+string = "#006411"
+comment = "#7A5C2A"
+number = "#DD0806"
+type = "#4600A5"
+function = "#000000"
+macro = "#B0006A"
+link = "#0000D4"
+
+# Diagnostics and VCS.
+error = "#B00000"
+warning = "#B84500"
+info = "#0000D4"
+vcs_added = "#006411"
+vcs_modified = "#8A5A00"
+vcs_deleted = "#B00000"

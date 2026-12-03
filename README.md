@@ -108,7 +108,7 @@ behaviour are labelled in the example. Save the file, then choose
 
 ### Bundled themes
 
-Six palettes cover distinct everyday working environments:
+Eight palettes cover distinct everyday working environments:
 
 | Theme | Appearance | Character |
 | --- | --- | --- |
@@ -118,6 +118,8 @@ Six palettes cover distinct everyday working environments:
 | `nucleotide-silk-light` | Light | Soft ivory surfaces, deep teal keywords, bold dark type names and warm ochre strings |
 | `nucleotide-sandcastle` | Light (default) | Warm sand surfaces, seaside syntax and soft seafoam selections |
 | `nucleotide-2026-light` | Light | Crisp white surfaces, red keywords, violet functions and blue accents |
+| `nucleotide-platinum` | Light | Mac OS 9 Platinum: grey chrome, white text window, classic Macintosh syntax colours |
+| `nucleotide-platinum-dark` | Dark | Mac OS 9 Platinum with a charcoal text window, gold keywords and cyan types |
 
 Use `:theme <name>` to preview or apply a theme. Text palettes target at least
 4.5:1 contrast on their intended backgrounds, including cursor rows, selections,
