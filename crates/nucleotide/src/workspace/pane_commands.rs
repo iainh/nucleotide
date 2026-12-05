@@ -147,6 +147,16 @@ impl Workspace {
                                 TabId::Document(document)
                             }
                         };
+                        // `:new` (the tab bar's New File) replaces the view in
+                        // Helix, so it opens a tab here rather than a split.
+                        if *new_document && matches!(action, NativeFileOpenAction::Replace) {
+                            self.pane_host
+                                .layout
+                                .open_tab(pane, tab, true)
+                                .map_err(|error| format!("{error:?}"))?;
+                            self.invalidate_tab_bar_documents();
+                            return Ok(true);
+                        }
                         let edge = match action {
                             NativeFileOpenAction::HorizontalSplit => pane_layout::Edge::Bottom,
                             _ => pane_layout::Edge::Right,

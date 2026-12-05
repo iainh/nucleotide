@@ -3412,6 +3412,30 @@ fn focus_returned_to_the_workspace_reaches_the_editor(cx: &mut gpui::TestAppCont
 }
 
 #[gpui::test]
+fn new_command_opens_a_tab_in_the_current_pane(cx: &mut gpui::TestAppContext) {
+    let _runtime = TEST_RUNTIME.enter();
+    let root = tempdir().unwrap();
+    let path = root.path().join("new-tab.txt");
+    fs::write(&path, "\n").unwrap();
+    let (core, workspace, cx) = new_test_workspace(cx, &path);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.focus_editor(window, cx)
+    });
+    let original = core.read_with(cx, |core, _| {
+        core.editor.tree.get(core.editor.tree.focus).doc
+    });
+    cx.simulate_keystrokes(":");
+    cx.simulate_input("new");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    core.read_with(cx, |core, _| {
+        assert_eq!(core.editor.tree.views().count(), 1, ":new must not split");
+        assert_eq!(core.editor.documents.len(), 2);
+        assert_ne!(core.editor.tree.get(core.editor.tree.focus).doc, original);
+    });
+}
+
+#[gpui::test]
 fn workspace_focus_follows_splits_and_overlay_dismissal_without_stealing_tree_focus(
     cx: &mut gpui::TestAppContext,
 ) {
