@@ -698,8 +698,20 @@ impl Workspace {
                     .aria_label("Reload history")
                     .on_click(cx.listener(|this, _, _, cx| this.reload_history(true, cx))),
             );
+        // The list's focus handle must be attached in every state: the sidebar
+        // focuses it as soon as it opens, often before the first page loads.
+        let empty_body = |body: gpui::AnyElement| {
+            div()
+                .flex_1()
+                .min_h_0()
+                .when_some(history.focus.as_ref(), |body, focus| {
+                    body.track_focus(focus)
+                })
+                .child(body)
+                .into_any_element()
+        };
         let body = if let (0, Some(error)) = (count, &history.error) {
-            Self::render_history_error(error.clone(), false, cx).into_any_element()
+            empty_body(Self::render_history_error(error.clone(), false, cx).into_any_element())
         } else if count == 0 {
             let loading = history.loading || history.tips.is_none();
             let title = if loading {
@@ -707,10 +719,12 @@ impl Workspace {
             } else {
                 "No commits yet"
             };
-            StateView::new("history-sidebar-empty", title)
-                .loading(loading)
-                .compact(true)
-                .into_any_element()
+            empty_body(
+                StateView::new("history-sidebar-empty", title)
+                    .loading(loading)
+                    .compact(true)
+                    .into_any_element(),
+            )
         } else {
             let now = now();
             let focus = history.focus.clone().unwrap_or_else(|| cx.focus_handle());
