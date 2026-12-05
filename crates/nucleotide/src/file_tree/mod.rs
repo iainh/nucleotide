@@ -51,8 +51,8 @@ pub enum FileTreeEvent {
     SelectionChanged { path: Option<PathBuf> },
     /// The selected file tree path set changed
     SelectionSetChanged { paths: Vec<PathBuf> },
-    /// A file should be opened
-    OpenFile { path: PathBuf, focus_editor: bool },
+    /// A file should be opened and focused, as a preview tab when `preview` is set
+    OpenFile { path: PathBuf, preview: bool },
     /// A directory was expanded or collapsed
     DirectoryToggled { path: PathBuf, expanded: bool },
     /// Context menu requested on a specific entry at screen position (x, y)

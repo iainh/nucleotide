@@ -142,8 +142,8 @@ impl Default for FileTreeScrollToPathOptions {
     }
 }
 
-fn should_focus_editor_for_project_tree_open(click_count: usize) -> bool {
-    click_count > 1
+fn should_preview_project_tree_open(click_count: usize) -> bool {
+    click_count < 2
 }
 
 fn scroll_strategy_for_file_tree_offset(offset: FileTreeScrollOffset) -> ScrollStrategy {
@@ -1828,7 +1828,7 @@ impl FileTreeView {
             if entry.is_file() {
                 cx.emit(FileTreeEvent::OpenFile {
                     path,
-                    focus_editor: false,
+                    preview: true,
                 });
             } else if entry.is_directory() {
                 self.toggle_directory(&path, cx);
@@ -2642,7 +2642,7 @@ impl FileTreeView {
             ProjectTreeRowAction::ToggleDirectory => self.toggle_directory(&path, cx),
             ProjectTreeRowAction::OpenFile => cx.emit(FileTreeEvent::OpenFile {
                 path,
-                focus_editor: should_focus_editor_for_project_tree_open(click_count),
+                preview: should_preview_project_tree_open(click_count),
             }),
         }
     }
@@ -3945,16 +3945,16 @@ mod tests {
         }));
         assert!(events.contains(&FileTreeEvent::OpenFile {
             path: file_path,
-            focus_editor: false,
+            preview: true,
         }));
     }
 
     #[test]
-    fn project_tree_file_open_focuses_editor_on_double_click_only() {
-        assert!(!should_focus_editor_for_project_tree_open(0));
-        assert!(!should_focus_editor_for_project_tree_open(1));
-        assert!(should_focus_editor_for_project_tree_open(2));
-        assert!(should_focus_editor_for_project_tree_open(3));
+    fn project_tree_file_open_pins_tab_on_double_click_only() {
+        assert!(should_preview_project_tree_open(0));
+        assert!(should_preview_project_tree_open(1));
+        assert!(!should_preview_project_tree_open(2));
+        assert!(!should_preview_project_tree_open(3));
     }
 
     #[test]

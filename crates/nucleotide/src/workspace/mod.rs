@@ -7024,8 +7024,7 @@ impl Workspace {
         });
     }
 
-    fn handle_open_file_keep_focus(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
-        // Open file but don't steal focus from file tree
+    fn handle_open_file_preview(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         let preview_from_project_panel = {
             let core = self.core.read(cx);
             core.config.gui.preview_tabs.enabled
@@ -7035,7 +7034,7 @@ impl Workspace {
                     .preview_tabs
                     .enable_preview_from_project_panel
         };
-        self.open_file_internal(path, false, preview_from_project_panel, None, cx);
+        self.open_file_internal(path, true, preview_from_project_panel, None, cx);
     }
 
     fn handle_open_file(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
@@ -9244,15 +9243,15 @@ impl Workspace {
 
     fn handle_file_tree_event(&mut self, event: &FileTreeEvent, cx: &mut Context<Self>) {
         match event {
-            FileTreeEvent::OpenFile { path, focus_editor } => {
+            FileTreeEvent::OpenFile { path, preview } => {
                 info!(
-                    "FileTreeEvent::OpenFile received in workspace: {:?}, focus_editor={}",
-                    path, focus_editor
+                    "FileTreeEvent::OpenFile received in workspace: {:?}, preview={}",
+                    path, preview
                 );
-                if *focus_editor {
-                    self.handle_open_file(path, cx);
+                if *preview {
+                    self.handle_open_file_preview(path, cx);
                 } else {
-                    self.handle_open_file_keep_focus(path, cx);
+                    self.handle_open_file(path, cx);
                 }
             }
             FileTreeEvent::SelectionChanged { path: _ } => {
