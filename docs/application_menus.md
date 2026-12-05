@@ -31,7 +31,10 @@ command name. A chosen command runs with the count and register typed before
 `space ?`. Typable commands that need arguments open the `:` prompt with the
 name filled in; the others run as if submitted there.
 
-`space g` lists files the VCS reports as changed or untracked.
+`space g` lists files the VCS reports as changed or untracked. `space '`
+rebuilds the last picker with fresh items and restores its query and selection.
+Escape clears a picker's query before closing it, so reopening a picker closed
+that way starts empty.
 
 The developer-only Debug menu appears in builds with debug assertions, not in
 normal release builds.

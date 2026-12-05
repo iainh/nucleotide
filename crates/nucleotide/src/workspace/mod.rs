@@ -2494,6 +2494,11 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub(crate) fn overlay(&self) -> &Entity<OverlayView> {
+        &self.overlay
+    }
+
+    #[cfg(test)]
     pub(crate) fn pane_id_for_slot(&self, slot: ViewId) -> Option<PaneId> {
         self.pane_host.pane_for_slot(slot)
     }
@@ -8489,6 +8494,9 @@ impl Workspace {
                 let core = self.core.clone();
                 let overlay = self.overlay.clone();
                 let (workspace_backend, file_picker_config) = core.update(cx, |core, _| {
+                    core.remember_picker(
+                        crate::application::editor_input::NativePickerRequest::FileAt(path.clone()),
+                    );
                     (
                         core.workspace_backend.clone(),
                         core.editor.config().file_picker.clone(),

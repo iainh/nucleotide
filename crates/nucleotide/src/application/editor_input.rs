@@ -158,6 +158,7 @@ pub enum NativePickerRequest {
         register: Option<char>,
     },
     ChangedFiles,
+    LastPicker,
 }
 
 pub struct EditorInputBridge {
@@ -2655,6 +2656,7 @@ fn native_picker_command(command: &MappableCommand) -> Option<NativePickerReques
             register: None,
         }),
         "changed_file_picker" => Some(NativePickerRequest::ChangedFiles),
+        "last_picker" => Some(NativePickerRequest::LastPicker),
         _ => None,
     }
 }
@@ -6315,6 +6317,10 @@ mod tests {
         assert_eq!(
             native_picker_command(&MappableCommand::changed_file_picker),
             Some(NativePickerRequest::ChangedFiles)
+        );
+        assert_eq!(
+            native_picker_command(&MappableCommand::last_picker),
+            Some(NativePickerRequest::LastPicker)
         );
         assert_eq!(native_picker_command(&MappableCommand::command_mode), None);
         assert_eq!(native_picker_command(&MappableCommand::normal_mode), None);

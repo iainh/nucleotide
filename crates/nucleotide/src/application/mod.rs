@@ -999,6 +999,22 @@ pub struct Application {
     maintenance_wake: Option<MaintenanceWake>,
     /// The client's language config while a remote workspace's config is installed.
     client_language_loader: Option<Arc<syntax::Loader>>,
+    /// The last picker opened by a request, rebuilt by `last_picker`.
+    pub(crate) last_picker: Option<LastPicker>,
+    /// Set when a picker is requested, so the overlay keeps the picker's query
+    /// and selection in `last_picker` when it closes.
+    pub(crate) picker_state_tracked: bool,
+    /// Query and selection for the next picker the overlay opens.
+    pub(crate) pending_picker_restore: Option<(String, usize)>,
+}
+
+/// Helix keeps the closed picker itself; Nucleotide rebuilds it from the
+/// request, so its items are current, and restores the query and selection.
+#[derive(Debug, Clone)]
+pub(crate) struct LastPicker {
+    pub request: editor_input::NativePickerRequest,
+    pub query: String,
+    pub selected: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3375,6 +3391,10 @@ impl Application {
     /// The palette from a menu: no count or register, and no key sequence
     /// waiting on it.
     pub fn show_command_palette(&mut self, cx: &mut gpui::Context<crate::Core>) {
+        self.remember_picker(editor_input::NativePickerRequest::CommandPalette {
+            count: None,
+            register: None,
+        });
         let picker = self.create_command_palette_picker(None, None);
         cx.emit(crate::Update::Picker(picker));
     }
@@ -3978,6 +3998,15 @@ impl Application {
         handle: &tokio::runtime::Handle,
         cx: &mut gpui::Context<crate::Core>,
     ) -> bool {
+        if matches!(
+            request,
+            editor_input::NativePickerRequest::JumpList
+                | editor_input::NativePickerRequest::CodeActions
+                | editor_input::NativePickerRequest::CommandPalette { .. }
+                | editor_input::NativePickerRequest::ChangedFiles
+        ) {
+            self.remember_picker(request.clone());
+        }
         match request {
             editor_input::NativePickerRequest::File => {
                 self.emit_native_ui_update(crate::Update::ShowFilePicker, continuation, cx);
@@ -4124,8 +4153,31 @@ impl Application {
                     self.fail_native_command(continuation, "No changed files".into());
                 }
             }
+            editor_input::NativePickerRequest::LastPicker => {
+                let Some(last) = self.last_picker.clone() else {
+                    self.fail_native_command(continuation, "no last picker".into());
+                    return false;
+                };
+                let deferred = self.dispatch_picker_request(last.request, continuation, handle, cx);
+                // Pickers reach the overlay after this update, so the
+                // restore set here applies to the rebuilt one.
+                self.pending_picker_restore = Some((last.query, last.selected));
+                return deferred;
+            }
         }
         false
+    }
+
+    /// Record a picker request for `last_picker`. File, buffer, symbol and
+    /// diagnostic pickers record themselves, since menus open them directly.
+    pub(crate) fn remember_picker(&mut self, request: editor_input::NativePickerRequest) {
+        self.last_picker = Some(LastPicker {
+            request,
+            query: String::new(),
+            selected: 0,
+        });
+        self.picker_state_tracked = true;
+        self.pending_picker_restore = None;
     }
 
     #[cfg(test)]
@@ -4140,6 +4192,7 @@ impl Application {
         cx: &mut gpui::Context<crate::Core>,
     ) {
         debug!(workspace = workspace, "DIAG: Diagnostics picker requested");
+        self.remember_picker(editor_input::NativePickerRequest::Diagnostics { workspace });
 
         let focused_doc_id = self
             .editor
@@ -6751,6 +6804,9 @@ pub fn init_editor(
         pending_terminal_events: Arc::default(),
         maintenance_wake: None,
         client_language_loader: None,
+        last_picker: None,
+        picker_state_tracked: false,
+        pending_picker_restore: None,
     })
 }
 

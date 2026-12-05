@@ -1335,6 +1335,9 @@ fn new_test_application(cx: &mut gpui::TestAppContext) -> Entity<Application> {
             pending_terminal_events: Arc::default(),
             maintenance_wake: None,
             client_language_loader: None,
+            last_picker: None,
+            picker_state_tracked: false,
+            pending_picker_restore: None,
         };
         app.lsp_state = Some(cx.new(|_cx| nucleotide_lsp::LspState::new()));
         app
@@ -3384,6 +3387,49 @@ fn command_palette_runs_the_chosen_command_with_the_typed_count(cx: &mut gpui::T
     cx.simulate_keystrokes("j");
     cx.run_until_parked();
     assert_eq!(cursor_line(&core, cx), 3);
+}
+
+#[gpui::test]
+fn last_picker_reopens_with_its_query_and_selection(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, point, px};
+    let _runtime = TEST_RUNTIME.enter();
+    let root = tempdir().unwrap();
+    let path = root.path().join("last-picker.txt");
+    fs::write(&path, "\n").unwrap();
+    let (_core, workspace, cx) = new_test_workspace(cx, &path);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.focus_editor(window, cx)
+    });
+    let picker_state = |workspace: &Entity<crate::workspace::Workspace>,
+                        cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .overlay()
+                .read(cx)
+                .native_picker_view()
+                .map(|picker| {
+                    let picker = picker.read(cx);
+                    (picker.query().to_string(), picker.selected_index())
+                })
+        })
+    };
+
+    cx.simulate_keystrokes("space '");
+    cx.run_until_parked();
+    assert_eq!(picker_state(&workspace, cx), None, "nothing to reopen yet");
+
+    cx.simulate_keystrokes("space ?");
+    cx.run_until_parked();
+    cx.simulate_input("goto");
+    cx.simulate_keystrokes("down down");
+    // Escape would clear the query first; a click outside closes as is.
+    cx.simulate_click(point(px(300.0), px(500.0)), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(picker_state(&workspace, cx), None);
+
+    cx.simulate_keystrokes("space '");
+    cx.run_until_parked();
+    assert_eq!(picker_state(&workspace, cx), Some(("goto".to_string(), 2)));
 }
 
 #[gpui::test]

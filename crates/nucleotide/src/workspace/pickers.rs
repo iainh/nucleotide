@@ -16,7 +16,7 @@ use nucleotide_workspace::{
 
 use super::{Workspace, document_lsp_identifier};
 use crate::Core;
-use crate::application::editor_input::EditorContinuation;
+use crate::application::editor_input::{EditorContinuation, NativePickerRequest};
 use crate::overlay::OverlayView;
 
 pub(super) fn open(
@@ -27,6 +27,7 @@ pub(super) fn open(
     cx: &mut Context<Workspace>,
 ) {
     let (base_dir, workspace_backend, file_picker_config) = core.update(cx, |core, _| {
+        core.remember_picker(NativePickerRequest::File);
         (
             core.project_directory
                 .clone()
@@ -467,6 +468,9 @@ pub(super) fn show_buffer_picker(
     use std::sync::Arc;
 
     debug!("Opening buffer picker");
+    core.update(cx, |core, _| {
+        core.remember_picker(NativePickerRequest::Buffer)
+    });
 
     // Structure to hold buffer metadata for sorting
     #[derive(Clone)]

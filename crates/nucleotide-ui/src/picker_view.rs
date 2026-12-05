@@ -572,6 +572,25 @@ impl PickerView {
         self.apply_query(query, cx);
     }
 
+    pub fn query(&self) -> SharedString {
+        self.query.clone()
+    }
+
+    /// Position of the selection among the items matching the query.
+    pub fn selected_index(&self) -> usize {
+        self.selected_index
+    }
+
+    pub fn set_selected_index(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.filtered_indices.is_empty() {
+            return;
+        }
+        self.selected_index = index.min(self.filtered_indices.len() - 1);
+        self.scroll_to_selected_item();
+        self.load_preview_for_selected_item(cx);
+        cx.notify();
+    }
+
     fn handle_query_input_event(
         &mut self,
         _input: Entity<TextInput>,

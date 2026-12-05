@@ -450,6 +450,7 @@ impl Application {
         continuation: Option<EditorContinuation>,
         cx: &mut gpui::Context<crate::Core>,
     ) {
+        self.remember_picker(super::editor_input::NativePickerRequest::Symbols { workspace });
         let feature = if workspace {
             syntax::config::LanguageServerFeature::WorkspaceSymbols
         } else {

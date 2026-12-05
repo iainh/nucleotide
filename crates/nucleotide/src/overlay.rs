@@ -20,6 +20,8 @@ pub fn init(cx: &mut App) {
 
 pub struct OverlayView {
     native_picker_view: Option<Entity<PickerView>>,
+    /// The open picker came from a request `last_picker` can rebuild.
+    native_picker_tracked: bool,
     native_prompt_view: Option<Entity<PromptView>>,
     regex_selection_preview: Option<Arc<Mutex<RegexSelectionPreviewState>>>,
     remote_connection_manager_view:
@@ -383,6 +385,7 @@ impl OverlayView {
     ) -> Self {
         Self {
             native_picker_view: None,
+            native_picker_tracked: false,
             native_prompt_view: None,
             regex_selection_preview: None,
             remote_connection_manager_view: None,
@@ -413,6 +416,11 @@ impl OverlayView {
 
     pub fn has_completion(&self) -> bool {
         self.completion_view.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn native_picker_view(&self) -> Option<&Entity<PickerView>> {
+        self.native_picker_view.as_ref()
     }
 
     pub fn has_picker(&self) -> bool {
@@ -561,6 +569,21 @@ impl OverlayView {
         let Some(picker) = self.native_picker_view.take() else {
             return false;
         };
+
+        if std::mem::take(&mut self.native_picker_tracked)
+            && let Some(core) = self.core.upgrade()
+        {
+            let (query, selected) = {
+                let picker = picker.read(cx);
+                (picker.query().to_string(), picker.selected_index())
+            };
+            core.update(cx, |core, _| {
+                if let Some(last) = core.last_picker.as_mut() {
+                    last.query = query;
+                    last.selected = selected;
+                }
+            });
+        }
 
         picker.update(cx, |picker, cx| {
             picker.cleanup(cx);
@@ -1253,6 +1276,14 @@ impl OverlayView {
                 // Clean up any existing picker before creating a new one
                 self.replace_picker(cx);
                 self.replace_remote_connection_manager(cx);
+                let (tracked, restore) = self.core.upgrade().map_or((false, None), |core| {
+                    core.update(cx, |core, _| {
+                        (
+                            std::mem::take(&mut core.picker_state_tracked),
+                            core.pending_picker_restore.take(),
+                        )
+                    })
+                });
 
                 match picker {
                     Picker::Native {
@@ -2049,6 +2080,13 @@ impl OverlayView {
                         )
                         .detach();
 
+                        if let Some((query, selected)) = restore {
+                            picker_view.update(cx, |picker, cx| {
+                                picker.set_query(query, cx);
+                                picker.set_selected_index(selected, cx);
+                            });
+                        }
+                        self.native_picker_tracked = tracked;
                         self.native_picker_view = Some(picker_view);
                     }
                 }
