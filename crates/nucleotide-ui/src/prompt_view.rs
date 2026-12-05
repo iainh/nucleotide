@@ -541,7 +541,7 @@ impl PromptView {
         cx.notify();
     }
 
-    fn cancel(&mut self, cx: &mut Context<Self>) {
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
         self.clear_preview(cx);
         if let Some(on_cancel) = &mut self.on_cancel {
             on_cancel(cx);

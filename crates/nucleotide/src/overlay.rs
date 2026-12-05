@@ -659,6 +659,31 @@ impl OverlayView {
         }
     }
 
+    // Light dismiss and Escape both cancel through the view, so its owner can
+    // cancel any pending Helix continuation. Dismissing directly afterwards
+    // covers views without a cancel callback; the focus-lost handler in the
+    // workspace then restores editor focus.
+    fn cancel_picker(&mut self, cx: &mut Context<Self>) {
+        if let Some(picker) = self.native_picker_view.clone() {
+            picker.update(cx, |picker, cx| picker.cancel(cx));
+        }
+        self.dismiss_picker(cx);
+    }
+
+    fn cancel_prompt(&mut self, cx: &mut Context<Self>) {
+        if let Some(prompt) = self.native_prompt_view.clone() {
+            prompt.update(cx, |prompt, cx| prompt.cancel(cx));
+        }
+        self.dismiss_prompt(cx);
+    }
+
+    fn cancel_remote_connection_manager(&mut self, cx: &mut Context<Self>) {
+        if let Some(manager) = self.remote_connection_manager_view.clone() {
+            manager.update(cx, |manager, cx| manager.cancel(cx));
+        }
+        self.dismiss_remote_connection_manager(cx);
+    }
+
     fn replace_picker(&mut self, cx: &mut Context<Self>) {
         if self.clear_picker(cx) {
             cx.notify();
@@ -2285,13 +2310,11 @@ impl Render for OverlayView {
 
             return OverlaySurface::new()
                 .top(tokens.sizes.space_8)
-                .on_light_dismiss(cx.listener(|this: &mut OverlayView, _e, window, cx| {
-                    window.disable_focus();
-                    this.dismiss_picker(cx);
+                .on_light_dismiss(cx.listener(|this: &mut OverlayView, _e, _window, cx| {
+                    this.cancel_picker(cx);
                 }))
-                .on_cancel(cx.listener(|this: &mut OverlayView, _action, window, cx| {
-                    window.disable_focus();
-                    this.dismiss_picker(cx);
+                .on_cancel(cx.listener(|this: &mut OverlayView, _action, _window, cx| {
+                    this.cancel_picker(cx);
                 }))
                 .child(picker_view.clone())
                 .into_any_element();
@@ -2304,13 +2327,11 @@ impl Render for OverlayView {
 
             return OverlaySurface::new()
                 .top(tokens.sizes.space_8)
-                .on_light_dismiss(cx.listener(|this: &mut OverlayView, _e, window, cx| {
-                    window.disable_focus();
-                    this.dismiss_prompt(cx);
+                .on_light_dismiss(cx.listener(|this: &mut OverlayView, _e, _window, cx| {
+                    this.cancel_prompt(cx);
                 }))
-                .on_cancel(cx.listener(|this: &mut OverlayView, _action, window, cx| {
-                    window.disable_focus();
-                    this.dismiss_prompt(cx);
+                .on_cancel(cx.listener(|this: &mut OverlayView, _action, _window, cx| {
+                    this.cancel_prompt(cx);
                 }))
                 .child(prompt_view.clone())
                 .into_any_element();
@@ -2323,13 +2344,11 @@ impl Render for OverlayView {
 
             return OverlaySurface::new()
                 .top(tokens.sizes.space_8)
-                .on_light_dismiss(cx.listener(|this: &mut OverlayView, _e, window, cx| {
-                    window.disable_focus();
-                    this.dismiss_remote_connection_manager(cx);
+                .on_light_dismiss(cx.listener(|this: &mut OverlayView, _e, _window, cx| {
+                    this.cancel_remote_connection_manager(cx);
                 }))
-                .on_cancel(cx.listener(|this: &mut OverlayView, _action, window, cx| {
-                    window.disable_focus();
-                    this.dismiss_remote_connection_manager(cx);
+                .on_cancel(cx.listener(|this: &mut OverlayView, _action, _window, cx| {
+                    this.cancel_remote_connection_manager(cx);
                 }))
                 .child(remote_manager.clone())
                 .into_any_element();

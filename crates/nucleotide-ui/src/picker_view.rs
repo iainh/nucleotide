@@ -1015,7 +1015,7 @@ impl PickerView {
         }
     }
 
-    fn cancel(&mut self, cx: &mut Context<Self>) {
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
         // Clean up preview document before cancelling
         self.cleanup_preview_document(cx);
 

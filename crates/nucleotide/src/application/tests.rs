@@ -3312,6 +3312,48 @@ fn pane_tab_drag_creates_first_split(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn clicking_outside_prompt_or_picker_returns_keys_to_the_editor(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, point, px};
+    use nucleotide_ui::FocusCoordinator;
+    let _runtime = TEST_RUNTIME.enter();
+    let root = tempdir().unwrap();
+    let path = root.path().join("light-dismiss.txt");
+    fs::write(&path, "\n").unwrap();
+    let (core, workspace, cx) = new_test_workspace(cx, &path);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.focus_editor(window, cx)
+    });
+
+    for (open, typed) in [(":", "a"), ("space b", "b")] {
+        cx.simulate_keystrokes(open);
+        cx.run_until_parked();
+        let overlay_focus = cx.update(|_, cx| {
+            let coordinator = cx.global::<FocusCoordinator>();
+            coordinator.prompt_focus().or(coordinator.picker_focus())
+        });
+        assert!(overlay_focus.is_some(), "{open} opened no overlay");
+        cx.simulate_click(point(px(300.0), px(500.0)), Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let coordinator = cx.global::<FocusCoordinator>();
+            assert!(coordinator.prompt_focus().is_none() && coordinator.picker_focus().is_none());
+            assert!(
+                coordinator.editor_focus().unwrap().is_focused(window),
+                "{open}"
+            );
+        });
+        cx.simulate_keystrokes("i");
+        cx.simulate_input(typed);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+    }
+    core.read_with(cx, |core, _| {
+        let doc = core.editor.tree.get(core.editor.tree.focus).doc;
+        assert_eq!(core.editor.documents[&doc].text().to_string(), "ab\n");
+    });
+}
+
+#[gpui::test]
 fn workspace_focus_follows_splits_and_overlay_dismissal_without_stealing_tree_focus(
     cx: &mut gpui::TestAppContext,
 ) {

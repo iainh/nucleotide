@@ -948,7 +948,7 @@ impl RemoteConnectionManagerView {
         }
     }
 
-    fn cancel(&mut self, cx: &mut Context<Self>) {
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
         self.invalidate_connection_attempt();
         cx.emit(DismissEvent);
     }
