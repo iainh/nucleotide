@@ -3379,6 +3379,66 @@ impl Application {
         cx.emit(crate::Update::Picker(picker));
     }
 
+    /// Files the VCS reports as changed or untracked, labelled relative to
+    /// the project root.
+    fn create_changed_files_picker(
+        &self,
+        cx: &gpui::Context<crate::Core>,
+    ) -> Option<crate::picker::Picker> {
+        use crate::picker_view::PickerItem;
+        use nucleotide_types::VcsStatus;
+
+        let vcs = cx.try_global::<nucleotide_vcs::VcsServiceHandle>()?;
+        let mut changed: Vec<(PathBuf, VcsStatus)> = vcs
+            .service()
+            .read(cx)
+            .get_all_status()
+            .iter()
+            .filter(|(_, status)| status.is_modified() || **status == VcsStatus::Untracked)
+            .map(|(path, status)| (path.clone(), *status))
+            .collect();
+        if changed.is_empty() {
+            return None;
+        }
+        changed.sort_by(|(a, _), (b, _)| a.cmp(b));
+
+        let root = self.project_directory.as_deref();
+        let items = changed
+            .into_iter()
+            .map(|(path, status)| {
+                let label = root
+                    .and_then(|root| path.strip_prefix(root).ok())
+                    .unwrap_or(&path)
+                    .display()
+                    .to_string();
+                let change = match status {
+                    VcsStatus::Untracked => "+ untracked",
+                    VcsStatus::Added => "+ added",
+                    VcsStatus::Deleted => "- deleted",
+                    VcsStatus::Renamed => "> renamed",
+                    VcsStatus::Copied => "> copied",
+                    VcsStatus::Conflicted => "x conflict",
+                    _ => "~ modified",
+                };
+                let mut item = PickerItem::from_file_path_with_vcs(
+                    label,
+                    path.clone(),
+                    Some(status),
+                    Arc::new(path),
+                );
+                item.sublabel = Some(change.into());
+                item
+            })
+            .collect();
+
+        Some(
+            crate::picker::Picker::native("Changed Files", items, |_index| {
+                // The overlay opens the chosen path from its typed item data.
+            })
+            .with_preview(true),
+        )
+    }
+
     fn create_jumplist_picker(&mut self) -> Option<crate::picker::Picker> {
         use crate::picker_view::PickerItem;
 
@@ -4056,6 +4116,13 @@ impl Application {
             editor_input::NativePickerRequest::CommandPalette { count, register } => {
                 let picker = self.create_command_palette_picker(count, register);
                 self.emit_native_ui_update(crate::Update::Picker(picker), continuation, cx);
+            }
+            editor_input::NativePickerRequest::ChangedFiles => {
+                if let Some(picker) = self.create_changed_files_picker(cx) {
+                    self.emit_native_ui_update(crate::Update::Picker(picker), continuation, cx);
+                } else {
+                    self.fail_native_command(continuation, "No changed files".into());
+                }
             }
         }
         false

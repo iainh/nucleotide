@@ -31,6 +31,8 @@ command name. A chosen command runs with the count and register typed before
 `space ?`. Typable commands that need arguments open the `:` prompt with the
 name filled in; the others run as if submitted there.
 
+`space g` lists files the VCS reports as changed or untracked.
+
 The developer-only Debug menu appears in builds with debug assertions, not in
 normal release builds.
 

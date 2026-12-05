@@ -157,6 +157,7 @@ pub enum NativePickerRequest {
         count: Option<NonZeroUsize>,
         register: Option<char>,
     },
+    ChangedFiles,
 }
 
 pub struct EditorInputBridge {
@@ -2653,6 +2654,7 @@ fn native_picker_command(command: &MappableCommand) -> Option<NativePickerReques
             count: None,
             register: None,
         }),
+        "changed_file_picker" => Some(NativePickerRequest::ChangedFiles),
         _ => None,
     }
 }
@@ -6309,6 +6311,10 @@ mod tests {
                 count: None,
                 register: None,
             })
+        );
+        assert_eq!(
+            native_picker_command(&MappableCommand::changed_file_picker),
+            Some(NativePickerRequest::ChangedFiles)
         );
         assert_eq!(native_picker_command(&MappableCommand::command_mode), None);
         assert_eq!(native_picker_command(&MappableCommand::normal_mode), None);
