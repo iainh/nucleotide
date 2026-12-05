@@ -11297,6 +11297,15 @@ impl Workspace {
             file_tree.update(cx, |tree, cx| {
                 tree.set_search_query(query, cx);
             });
+            // Return to the tree once the prompt has closed, so n and N step
+            // through the matches.
+            let workspace = cx.weak_entity();
+            cx.defer(move |cx| {
+                cx.with_window(workspace.entity_id(), |window, cx| {
+                    let _ =
+                        workspace.update(cx, |workspace, cx| workspace.focus_file_tree(window, cx));
+                });
+            });
         }
 
         cx.notify();
