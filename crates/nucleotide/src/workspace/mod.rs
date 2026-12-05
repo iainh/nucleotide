@@ -9690,6 +9690,13 @@ impl Workspace {
         let Some(operation) = self.core.read(cx).workspace_file_ops.dispatch(&event) else {
             return;
         };
+        // A file created from the tree opens in the editor, ready to type into.
+        let created_file = match event {
+            nucleotide_events::workspace::Event::FileOpRequested {
+                intent: nucleotide_events::workspace::FileOpIntent::NewFile { parent, name },
+            } => Some(parent.join(name)),
+            _ => None,
+        };
 
         cx.spawn(async move |this, cx| {
             let result = match operation.await {
@@ -9700,7 +9707,12 @@ impl Workspace {
             if let Some(this) = this.upgrade() {
                 this.update(cx, |workspace, cx| {
                     match result {
-                        Ok(()) => workspace.notify_lsp_file_operation(notification, cx),
+                        Ok(()) => {
+                            workspace.notify_lsp_file_operation(notification, cx);
+                            if let Some(path) = created_file.as_ref() {
+                                workspace.handle_open_file(path, cx);
+                            }
+                        }
                         Err(error) => workspace.core.update(cx, |core, cx| {
                             core.editor.set_error(error);
                             cx.notify();
