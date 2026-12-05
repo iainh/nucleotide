@@ -5,19 +5,20 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, ElementId, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, RenderOnce, SharedString, Styled, Window, anchored, deferred, div, point, px,
 };
 
 use crate::{Theme, icon};
 
-type SegmentClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type SegmentClickHandler = Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>;
 
 /// One step of a breadcrumb trail, such as a folder, a file or a symbol.
 pub struct BreadcrumbSegment {
     label: SharedString,
     icon: Option<AnyElement>,
     on_click: Option<SegmentClickHandler>,
+    dropdown: Option<AnyElement>,
 }
 
 impl BreadcrumbSegment {
@@ -26,6 +27,7 @@ impl BreadcrumbSegment {
             label: label.into(),
             icon: None,
             on_click: None,
+            dropdown: None,
         }
     }
 
@@ -34,11 +36,20 @@ impl BreadcrumbSegment {
         self
     }
 
+    /// Runs on mouse down rather than on release, so a click on a segment
+    /// whose dropdown is open closes it instead of reopening it.
     pub fn on_click(
         mut self,
-        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        handler: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_click = Some(Rc::new(handler));
+        self
+    }
+
+    /// Shows `dropdown`, such as a popup menu, below the segment and marks the
+    /// segment as open.
+    pub fn dropdown(mut self, dropdown: impl IntoElement) -> Self {
+        self.dropdown = Some(dropdown.into_any_element());
         self
     }
 }
@@ -130,10 +141,24 @@ impl RenderOnce for Breadcrumbs {
                                 crumb
                                     .cursor_pointer()
                                     .hover(|style| style.bg(tokens.chrome.surface_hover))
-                                    .on_click(move |event, window, cx| {
+                                    .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                                         cx.stop_propagation();
                                         on_click(event, window, cx);
                                     })
+                            })
+                            .when_some(segment.dropdown, |crumb, dropdown| {
+                                // Deferred so the bar's clipping does not cut it off.
+                                crumb.relative().bg(tokens.chrome.surface_hover).child(
+                                    div().absolute().left_0().top_full().child(
+                                        deferred(
+                                            anchored()
+                                                .offset(point(px(0.0), tokens.sizes.space_1))
+                                                .snap_to_window_with_margin(tokens.sizes.space_3)
+                                                .child(div().occlude().child(dropdown)),
+                                        )
+                                        .with_priority(500),
+                                    ),
+                                )
                             });
                         div()
                             .flex()

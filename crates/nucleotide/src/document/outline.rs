@@ -1,6 +1,7 @@
 //! The scopes enclosing a document line, read from its tree-sitter syntax tree.
-//! The breadcrumb bar shows them for the cursor line and sticky scroll pins
-//! their header lines above the first visible line.
+//! The breadcrumb bar shows them for the cursor line, with the scopes beside
+//! each one in its dropdown, and sticky scroll pins their header lines above
+//! the first visible line.
 
 use helix_core::{RopeSlice, syntax::Syntax, tree_sitter::Node};
 use nucleotide_ui::CompletionItemKind;
@@ -84,6 +85,47 @@ pub(super) fn enclosing_scopes(
     text: RopeSlice<'_>,
     line: usize,
 ) -> Vec<OutlineScope> {
+    enclosing_scope_nodes(syntax, text, line)
+        .into_iter()
+        .map(|(_, scope)| scope)
+        .collect()
+}
+
+/// The scopes with the same parent as the `depth`th of the scopes around
+/// `line`, counting from the outermost, in document order and including it.
+pub(super) fn sibling_scopes(
+    syntax: &Syntax,
+    text: RopeSlice<'_>,
+    line: usize,
+    depth: usize,
+) -> Vec<OutlineScope> {
+    fn collect(node: &Node<'_>, text: RopeSlice<'_>, scopes: &mut Vec<OutlineScope>) {
+        for child in node.children() {
+            match outline_scope(&child, text) {
+                Some(scope) => scopes.push(scope),
+                None => collect(&child, text, scopes),
+            }
+        }
+    }
+
+    let enclosing = enclosing_scope_nodes(syntax, text, line);
+    if depth >= enclosing.len() {
+        return Vec::new();
+    }
+    let parent = match depth.checked_sub(1) {
+        Some(parent) => enclosing[parent].0.clone(),
+        None => syntax.tree().root_node(),
+    };
+    let mut scopes = Vec::new();
+    collect(&parent, text, &mut scopes);
+    scopes
+}
+
+fn enclosing_scope_nodes<'tree>(
+    syntax: &'tree Syntax,
+    text: RopeSlice<'_>,
+    line: usize,
+) -> Vec<(Node<'tree>, OutlineScope)> {
     if text.len_chars() == 0 {
         return Vec::new();
     }
@@ -101,10 +143,10 @@ pub(super) fn enclosing_scopes(
     let mut scopes = Vec::new();
     let mut node = syntax.descendant_for_byte_range(byte, byte);
     while let Some(current) = node {
-        if let Some(scope) = outline_scope(&current, text) {
-            scopes.push(scope);
-        }
         node = current.parent();
+        if let Some(scope) = outline_scope(&current, text) {
+            scopes.push((current, scope));
+        }
     }
     scopes.reverse();
     scopes
@@ -322,6 +364,12 @@ mod outer {
         }
     }
 }
+fn helper() {
+    let y = 2;
+}
+struct Point {
+    x: i32,
+}
 ";
         let loader = helix_core::syntax::Loader::new(
             helix_loader::config::default_lang_config()
@@ -356,5 +404,17 @@ mod outer {
         assert_eq!(labels(5), all);
         assert_eq!(labels(6), all[..2].to_vec());
         assert_eq!(labels(0), all[..1].to_vec());
+
+        let siblings = |line, depth| {
+            sibling_scopes(&syntax, rope.slice(..), line, depth)
+                .into_iter()
+                .map(|scope| scope.label)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(siblings(3, 0), ["mod outer", "fn helper", "struct Point"]);
+        assert_eq!(siblings(9, 0), siblings(3, 0));
+        assert_eq!(siblings(3, 1), ["impl Render for Workspace"]);
+        assert_eq!(siblings(3, 2), ["fn render"]);
+        assert!(siblings(3, 3).is_empty());
     }
 }

@@ -7,7 +7,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     App, Bounds, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString,
-    StatefulInteractiveElement, Styled, TextStyle, Window, div, px,
+    StatefulInteractiveElement, Styled, Subscription, TextStyle, Window, div, px,
 };
 // Import helix's syntax highlighting system
 use helix_view::{DocumentId, ViewId};
@@ -18,7 +18,7 @@ use nucleotide_ui::scrollbar::{Scrollbar, ScrollbarState};
 use nucleotide_ui::theme_manager::HelixThemedContext;
 use nucleotide_ui::{
     BreadcrumbSegment, Breadcrumbs, Button, ButtonSize, ButtonVariant, FileIcon, MarkdownStyle,
-    Tooltipped, markdown_extended,
+    PopupMenu, PopupMenuItem, Tooltipped, markdown_extended,
 };
 use nucleotide_workspace::{WorkspaceBackendHandle, WorkspaceIdentity};
 
@@ -160,6 +160,34 @@ fn request_file_picker(core: &Entity<Core>, cx: &mut App) {
     core.update(cx, |_core, cx| cx.emit(crate::Update::ShowFilePicker));
 }
 
+/// The dropdown open under one breadcrumb segment.
+struct BreadcrumbMenu {
+    segment: usize,
+    menu: Entity<PopupMenu>,
+    _dismiss: Subscription,
+}
+
+/// The entries of `dir`, folders first, each sorted by name.
+fn directory_entries(dir: &Path) -> Vec<(PathBuf, bool)> {
+    let Ok(read_dir) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<_> = read_dir
+        .filter_map(Result::ok)
+        .map(|entry| {
+            let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            (entry.path(), is_dir)
+        })
+        .collect();
+    entries.sort_by_cached_key(|(path, is_dir)| {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_lowercase());
+        (!is_dir, name)
+    });
+    entries
+}
+
 fn should_show_empty_scratch_state(has_path: bool, text_len: usize) -> bool {
     !has_path && text_len == 0
 }
@@ -209,6 +237,7 @@ pub struct DocumentView {
     hover: hover_card::HoverState,
     /// Window bounds of the pinned sticky scroll rows in the last frame, if any.
     sticky_scroll_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    breadcrumb_menu: Option<BreadcrumbMenu>,
 }
 
 impl DocumentView {
@@ -248,6 +277,7 @@ impl DocumentView {
             markdown_anchor_request: Rc::default(),
             hover: Default::default(),
             sticky_scroll_bounds: Rc::default(),
+            breadcrumb_menu: None,
         }
     }
 
@@ -840,15 +870,32 @@ impl DocumentView {
                 })
                 .collect();
             let file_index = names.len().saturating_sub(1);
-            for (index, name) in names.into_iter().enumerate() {
+            // Each segment names an ancestor of the file, the file itself last.
+            let mut segment_paths: Vec<_> = path.ancestors().take(names.len()).collect();
+            segment_paths.reverse();
+            for (index, (name, segment_path)) in names.into_iter().zip(segment_paths).enumerate() {
                 let icon = if index == file_index {
                     FileIcon::from_extension(path.extension().and_then(|ext| ext.to_str()))
                 } else {
                     FileIcon::directory(false)
                 };
-                segments.push(
-                    BreadcrumbSegment::new(name).icon(icon.size(14.0).text_color(icon_color)),
-                );
+                let mut segment =
+                    BreadcrumbSegment::new(name).icon(icon.size(14.0).text_color(icon_color));
+                if let Some(dir) = segment_path.parent() {
+                    let view = cx.entity().downgrade();
+                    let dir = dir.to_path_buf();
+                    let current = segment_path.to_path_buf();
+                    segment = segment.on_click(move |_event, window, cx| {
+                        let _ = view.update(cx, |view, cx| {
+                            if !view.close_breadcrumb_menu(index, window, cx) {
+                                let menu =
+                                    view.directory_menu(index, &dir, Some(&current), window, cx);
+                                view.show_breadcrumb_menu(index, menu, window, cx);
+                            }
+                        });
+                    });
+                }
+                segments.push(segment);
             }
         } else {
             segments.push(
@@ -857,23 +904,31 @@ impl DocumentView {
             );
         }
 
-        for scope in scopes {
-            let kind = scope.kind.icon_kind();
-            let icon = nucleotide_ui::create_completion_icon(
-                &kind,
-                nucleotide_ui::CompletionIconConfig::new(14.0)
-                    .with_color(nucleotide_ui::get_completion_icon_color(&kind, theme)),
-            );
+        for (depth, scope) in scopes.into_iter().enumerate() {
+            let index = segments.len();
             let view = cx.entity().downgrade();
-            let focus = self.focus.clone();
-            let line = scope.start_line;
-            segments.push(BreadcrumbSegment::new(scope.label).icon(icon).on_click(
-                move |_event, window, cx| {
-                    window.focus(&focus, cx);
-                    let _ = view.update(cx, |view, cx| view.jump_to_line(line, cx));
-                },
-            ));
+            segments.push(
+                BreadcrumbSegment::new(scope.label)
+                    .icon(Self::scope_icon(scope.kind, cx))
+                    .on_click(move |_event, window, cx| {
+                        let _ = view.update(cx, |view, cx| {
+                            if !view.close_breadcrumb_menu(index, window, cx)
+                                && let Some(menu) = view.scope_menu(depth, window, cx)
+                            {
+                                view.show_breadcrumb_menu(index, menu, window, cx);
+                            }
+                        });
+                    }),
+            );
         }
+
+        let open = self.breadcrumb_menu.as_ref();
+        let segments = segments.into_iter().enumerate().map(|(index, segment)| {
+            match open.filter(|open| open.segment == index) {
+                Some(open) => segment.dropdown(open.menu.clone()),
+                None => segment,
+            }
+        });
 
         Some(
             Breadcrumbs::new(SharedString::from(format!(
@@ -882,6 +937,170 @@ impl DocumentView {
             )))
             .segments(segments),
         )
+    }
+
+    fn scope_icon(kind: outline::ScopeKind, cx: &App) -> nucleotide_ui::Icon {
+        let kind = kind.icon_kind();
+        nucleotide_ui::create_completion_icon(
+            &kind,
+            nucleotide_ui::CompletionIconConfig::new(14.0)
+                .with_color(nucleotide_ui::get_completion_icon_color(&kind, cx.theme())),
+        )
+    }
+
+    /// Closes the dropdown when it is open under `segment`, so a second click
+    /// on a segment closes it. Returns whether it did.
+    fn close_breadcrumb_menu(
+        &mut self,
+        segment: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self
+            .breadcrumb_menu
+            .as_ref()
+            .is_none_or(|open| open.segment != segment)
+        {
+            return false;
+        }
+        self.breadcrumb_menu = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+        true
+    }
+
+    fn show_breadcrumb_menu(
+        &mut self,
+        segment: usize,
+        menu: Entity<PopupMenu>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A menu replaced by another still sends its dismissal afterwards.
+        let dismiss = cx.subscribe(&menu, |view, menu, _: &DismissEvent, cx| {
+            if view
+                .breadcrumb_menu
+                .as_ref()
+                .is_some_and(|open| open.menu == menu)
+            {
+                view.breadcrumb_menu = None;
+                cx.notify();
+            }
+        });
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.breadcrumb_menu = Some(BreadcrumbMenu {
+            segment,
+            menu,
+            _dismiss: dismiss,
+        });
+        cx.notify();
+    }
+
+    /// The entries of `dir`: choosing a file opens it, and choosing a folder
+    /// lists that folder in its place.
+    fn directory_menu(
+        &self,
+        segment: usize,
+        dir: &Path,
+        current: Option<&Path>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<PopupMenu> {
+        let icon_color = cx.theme().tokens.editor.text_secondary;
+        let entries = directory_entries(dir);
+        let items: Vec<_> = entries
+            .into_iter()
+            .map(|(path, is_dir)| {
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let icon = if is_dir {
+                    FileIcon::directory(false)
+                } else {
+                    FileIcon::from_extension(path.extension().and_then(|ext| ext.to_str()))
+                };
+                let item = PopupMenuItem::new(name)
+                    .checked(current == Some(path.as_path()))
+                    .icon(move |_| {
+                        icon.clone()
+                            .size(14.0)
+                            .text_color(icon_color)
+                            .into_any_element()
+                    });
+                if is_dir {
+                    let view = cx.entity().downgrade();
+                    item.on_select(move |window, cx| {
+                        let _ = view.update(cx, |view, cx| {
+                            let menu = view.directory_menu(segment, &path, None, window, cx);
+                            view.show_breadcrumb_menu(segment, menu, window, cx);
+                        });
+                    })
+                } else {
+                    let core = self.core.clone();
+                    item.on_select(move |_window, cx| {
+                        core.update(cx, |_, cx| cx.emit(crate::Update::OpenFile(path.clone())));
+                    })
+                }
+            })
+            .collect();
+        self.breadcrumb_popup_menu(items, window, cx)
+    }
+
+    /// The scopes beside the `depth`th scope around the cursor; choosing one
+    /// moves the cursor to its header.
+    fn scope_menu(
+        &self,
+        depth: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<PopupMenu>> {
+        let (current_line, siblings) = {
+            let core = self.core.read(cx);
+            let view = core.editor.tree.try_get(self.view_id)?;
+            let doc = core.editor.documents.get(&view.doc)?;
+            let syntax = doc.syntax()?;
+            let text = doc.text().slice(..);
+            let cursor_line = doc.selection(self.view_id).primary().cursor_line(text);
+            let current = outline::enclosing_scopes(syntax, text, cursor_line)
+                .get(depth)?
+                .start_line;
+            let siblings = outline::sibling_scopes(syntax, text, cursor_line, depth);
+            (current, siblings)
+        };
+        let items: Vec<_> = siblings
+            .into_iter()
+            .map(|scope| {
+                let view = cx.entity().downgrade();
+                let focus = self.focus.clone();
+                let line = scope.start_line;
+                let kind = scope.kind;
+                PopupMenuItem::new(scope.label)
+                    .checked(line == current_line)
+                    .icon(move |cx| Self::scope_icon(kind, cx).into_any_element())
+                    .on_select(move |window, cx| {
+                        window.focus(&focus, cx);
+                        let _ = view.update(cx, |view, cx| view.jump_to_line(line, cx));
+                    })
+            })
+            .collect();
+        Some(self.breadcrumb_popup_menu(items, window, cx))
+    }
+
+    fn breadcrumb_popup_menu(
+        &self,
+        items: Vec<PopupMenuItem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<PopupMenu> {
+        let focus = self.focus.clone();
+        PopupMenu::build(window, cx, move |menu, _, _| {
+            let scrollable = items.len() > 20;
+            items
+                .into_iter()
+                .fold(menu.action_context(focus), PopupMenu::item)
+                .scrollable(scrollable)
+        })
     }
 
     /// Pins the header lines of the scopes around the first visible line above

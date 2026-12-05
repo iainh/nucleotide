@@ -1,10 +1,12 @@
 // ABOUTME: Stateful popup menu with keyboard navigation, checked items, and nested submenus
 // ABOUTME: Repurposes gpui-component menu behaviour using Nucleotide design tokens
 
+use std::rc::Rc;
+
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Action, Anchor, App, AppContext as _, Axis, Bounds, Context, DismissEvent, Edges, Entity,
-    EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton,
+    Action, Anchor, AnyElement, App, AppContext as _, Axis, Bounds, Context, DismissEvent, Edges,
+    Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, OwnedMenuItem, ParentElement, Pixels, Point, Render, ScrollHandle,
     SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window,
     anchored, div, px,
@@ -12,8 +14,10 @@ use gpui::{
 
 use crate::actions::menu;
 use crate::key_format::{KeyPlatform, format_keystroke};
+use crate::scrollbar::{Scrollbar, ScrollbarState};
 use crate::{ThemedContext, icon as svg};
 use menu::{Cancel, Confirm, SelectDown, SelectLeft, SelectRight, SelectUp};
+use nucleotide_types::scrollbar::SCROLLBAR_THICKNESS;
 
 use super::POPUP_MENU_CONTEXT;
 
@@ -34,6 +38,9 @@ impl MenuCheckSide {
     }
 }
 
+type MenuIconBuilder = Rc<dyn Fn(&mut App) -> AnyElement>;
+type MenuSelectHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
 pub enum PopupMenuItem {
     Separator,
     Label(SharedString),
@@ -43,6 +50,8 @@ pub enum PopupMenuItem {
         disabled: bool,
         checked: bool,
         action: Option<Box<dyn Action>>,
+        icon: Option<MenuIconBuilder>,
+        on_select: Option<MenuSelectHandler>,
     },
     Submenu {
         label: SharedString,
@@ -59,6 +68,8 @@ impl PopupMenuItem {
             disabled: false,
             checked: false,
             action: None,
+            icon: None,
+            on_select: None,
         }
     }
 
@@ -85,6 +96,30 @@ impl PopupMenuItem {
         } = &mut self
         {
             *item_action = Some(action);
+        }
+        self
+    }
+
+    /// Shows an icon before the label, built each time the menu renders.
+    pub fn icon(mut self, icon: impl Fn(&mut App) -> AnyElement + 'static) -> Self {
+        if let Self::Item {
+            icon: item_icon, ..
+        } = &mut self
+        {
+            *item_icon = Some(Rc::new(icon));
+        }
+        self
+    }
+
+    /// Runs `handler` after the menu dismisses when the item is chosen, for
+    /// items that act directly instead of dispatching an action.
+    pub fn on_select(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        if let Self::Item {
+            on_select: item_on_select,
+            ..
+        } = &mut self
+        {
+            *item_on_select = Some(Rc::new(handler));
         }
         self
     }
@@ -220,12 +255,14 @@ pub struct PopupMenu {
     parent_menu: Option<WeakEntity<Self>>,
     scrollable: bool,
     scroll_handle: ScrollHandle,
+    scrollbar_state: ScrollbarState,
     submenu_anchor: (Anchor, Pixels),
     _subscriptions: Vec<Subscription>,
 }
 
 impl PopupMenu {
     pub(crate) fn new(cx: &mut App) -> Self {
+        let scroll_handle = ScrollHandle::new();
         Self {
             focus_handle: cx.focus_handle(),
             action_context: None,
@@ -239,7 +276,8 @@ impl PopupMenu {
             check_side: MenuCheckSide::Left,
             parent_menu: None,
             scrollable: false,
-            scroll_handle: ScrollHandle::new(),
+            scrollbar_state: ScrollbarState::new(scroll_handle.clone()),
+            scroll_handle,
             submenu_anchor: (Anchor::TopLeft, Pixels::ZERO),
             _subscriptions: Vec::new(),
         }
@@ -551,11 +589,17 @@ impl PopupMenu {
         };
 
         match self.menu_items.get(index) {
-            Some(PopupMenuItem::Item { action, .. }) => {
+            Some(PopupMenuItem::Item {
+                action, on_select, ..
+            }) => {
+                let on_select = on_select.clone();
                 if let Some(action) = action.as_ref() {
                     self.dispatch_confirm_action(action.as_ref(), window, cx);
                 }
                 self.dismiss(&Cancel, window, cx);
+                if let Some(on_select) = on_select {
+                    on_select(window, cx);
+                }
             }
             Some(PopupMenuItem::Submenu { .. }) => {
                 self.select_submenu(window, cx);
@@ -785,6 +829,7 @@ impl PopupMenu {
                 shortcut,
                 disabled,
                 checked,
+                icon,
                 ..
             } => {
                 let is_checked_left = self.check_side.is_left() && *checked;
@@ -802,6 +847,7 @@ impl PopupMenu {
                             .when(has_check_column, |this| {
                                 this.child(self.render_indicator(is_checked_left, *disabled, cx))
                             })
+                            .when_some(icon.clone(), |this, icon| this.child(icon(cx)))
                             .child(div().flex_1().min_w(px(120.0)).child(label.clone()))
                             .when(has_shortcut_column, |this| {
                                 this.child(self.render_shortcut(shortcut.clone(), *disabled, cx))
@@ -1015,7 +1061,9 @@ impl Render for PopupMenu {
                     .when_some(min_width, |this, min_width| this.min_w(min_width))
                     .max_w(self.max_width())
                     .when(self.scrollable, |this| {
-                        this.max_h(max_height)
+                        // Keep the rows clear of the scroll bar drawn over the right edge.
+                        this.pr(SCROLLBAR_THICKNESS)
+                            .max_h(max_height)
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll_handle)
                     })
@@ -1037,6 +1085,9 @@ impl Render for PopupMenu {
                             }),
                     ),
             )
+            .when(self.scrollable, |this| {
+                this.child(Scrollbar::vertical_overlay(self.scrollbar_state.clone()))
+            })
     }
 }
 
