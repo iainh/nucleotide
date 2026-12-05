@@ -5387,9 +5387,10 @@ impl Workspace {
                 debug!("Key event handled by InputCoordinator");
             }
             InputResult::SendToHelix(helix_key) => {
-                if !self.view_manager.is_document_view_focused(cx, window)
-                    && !(self.focus_handle.is_focused(window)
-                        && self.pane_host.active_slot().is_none())
+                // Helix only accepts input for a focused document slot. With an
+                // image tab active, keys can still run workspace shortcuts.
+                if self.pane_host.active_slot().is_none()
+                    || !self.view_manager.is_document_view_focused(cx, window)
                 {
                     self.handle_unfocused_semantic_shortcut(ev, cx);
                     return;
