@@ -12533,6 +12533,13 @@ impl Render for Workspace {
                     cx.stop_propagation();
                     return;
                 }
+                // The LSP status popup never takes focus, so close it here.
+                if ev.keystroke.key == "escape" && view.lsp_menu_open {
+                    view.lsp_menu_open = false;
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
                 if view.handle_regular_completion_menu_key(ev, cx) {
                     cx.stop_propagation();
                 }
