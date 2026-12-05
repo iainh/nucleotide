@@ -3463,6 +3463,7 @@ impl Workspace {
             return;
         };
 
+        self.commit_review.sidebar = commit::Sidebar::Files;
         self.show_file_tree = true;
         file_tree.update(cx, |tree, cx| {
             tree.sync_selection_with_file(Some(path.as_path()), cx);
@@ -5061,6 +5062,7 @@ impl Workspace {
             return;
         };
 
+        self.commit_review.sidebar = commit::Sidebar::Files;
         self.show_file_tree = true;
         file_tree.update(cx, |tree, cx| {
             tree.sync_selection_with_file(Some(path.as_path()), cx);
@@ -11290,6 +11292,7 @@ impl Workspace {
         let query = (!query.is_empty()).then(|| query.to_string());
 
         if let Some(file_tree) = &self.file_tree {
+            self.commit_review.sidebar = commit::Sidebar::Files;
             self.show_file_tree = true;
             file_tree.update(cx, |tree, cx| {
                 tree.set_search_query(query, cx);
