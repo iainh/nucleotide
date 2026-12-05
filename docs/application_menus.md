@@ -15,12 +15,21 @@ in-window Linux and Windows menu bars.
   Occurrence commands use the current selections as a literal search pattern and
   add the next or previous match. They update Helix's search register.
 - **View:** Panel visibility, Editor Layout splits, font sizing and preview tabs.
-- **Go:** The Helix command prompt, file/buffer/symbol pickers, definitions,
-  references and diagnostic navigation. Symbol and LSP actions use the same
-  native request paths as editor input.
+- **Go:** The Helix command prompt and command palette, file/buffer/symbol
+  pickers, definitions, references and diagnostic navigation. Symbol and LSP
+  actions use the same native request paths as editor input.
 - **Run:** Runnable picker, nearest runnable, file tests and rerunning the last task.
 - **Window:** Platform window operations.
 - **Help:** Tutorial and documentation. Windows also includes About and update checks.
+
+## Command palette and Helix pickers
+
+The command palette (`space ?`, or Go > Command Palette…) lists the Helix
+commands Nucleotide can run, typable commands as `:name`, and Nucleotide's own
+commands, with each command's bindings in the current mode. It matches on the
+command name. A chosen command runs with the count and register typed before
+`space ?`. Typable commands that need arguments open the `:` prompt with the
+name filled in; the others run as if submitted there.
 
 The developer-only Debug menu appears in builds with debug assertions, not in
 normal release builds.

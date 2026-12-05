@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 const WORKSPACE_PATH_SEPARATOR: char = '/';
 
-const RUNNABLE_COMMANDS: &[(&str, &str)] = &[
+pub(crate) const RUNNABLE_COMMANDS: &[(&str, &str)] = &[
     ("run", "Show runnables for the focused Rust file"),
     ("runnables", "Show runnables for the focused Rust file"),
     ("run-nearest", "Run the nearest Rust runnable at the cursor"),

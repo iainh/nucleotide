@@ -1750,12 +1750,16 @@ impl OverlayView {
                             let core_for_on_select = core_weak.clone();
                             view = view.on_select(move |selected_item: &PickerItem, picker_cx| {
                                 let opens_file = selected_item.data.is::<std::path::PathBuf>();
+                                // Opening a file and running a palette command
+                                // claim the continuation where they complete.
+                                let defers_completion = opens_file
+                                    || selected_item.data.is::<crate::types::PaletteCommand>();
                                 if let Some(continuation) = continuation {
                                     let Some(core) = core_for_on_select.upgrade() else {
                                         return;
                                     };
                                     let valid = core.update(picker_cx, |core, _| {
-                                        if opens_file {
+                                        if defers_completion {
                                             core.editor_input.command_continuation_is_current(
                                                 continuation.token,
                                                 &core.editor,
@@ -1954,6 +1958,19 @@ impl OverlayView {
                                                 });
                                             });
                                         }
+                                    } else if let Some(command) = selected_item
+                                        .data
+                                        .downcast_ref::<crate::types::PaletteCommand>()
+                                    {
+                                        if let Some(core) = core_for_on_select.upgrade() {
+                                            let command = command.clone();
+                                            core.update(picker_cx, |_core, core_cx| {
+                                                core_cx.emit(crate::Update::RunPaletteCommand {
+                                                    command,
+                                                    continuation,
+                                                });
+                                            });
+                                        }
                                     } else if let Some(task) = selected_item
                                         .data
                                         .downcast_ref::<nucleotide_events::run::ResolvedTask>(
@@ -1979,7 +1996,9 @@ impl OverlayView {
                                             });
                                         }
                                     }
-                                if !opens_file && let Some(core) = core_for_on_select.upgrade() {
+                                if !defers_completion
+                                    && let Some(core) = core_for_on_select.upgrade()
+                                {
                                     core.update(picker_cx, |core, cx| {
                                         if !navigation_succeeded {
                                             if let Some(continuation) = continuation {

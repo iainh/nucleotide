@@ -143,10 +143,20 @@ pub enum NativePickerRequest {
     FileCurrentBufferDirectory,
     Buffer,
     JumpList,
-    Symbols { workspace: bool },
-    Diagnostics { workspace: bool },
+    Symbols {
+        workspace: bool,
+    },
+    Diagnostics {
+        workspace: bool,
+    },
     CodeActions,
     HoverDocs,
+    /// Carries the count and register typed before the palette opened, so the
+    /// chosen command runs with them, as in Helix.
+    CommandPalette {
+        count: Option<NonZeroUsize>,
+        register: Option<char>,
+    },
 }
 
 pub struct EditorInputBridge {
@@ -564,6 +574,65 @@ impl EditorInputBridge {
             }
         }
         self.resume_workspace_commands(active_slot, compositor, editor, jobs)
+    }
+
+    /// Run a command chosen from the command palette with the count and
+    /// register captured when the palette opened. A palette opened by a key
+    /// sequence owns its UI continuation; the command runs ahead of its tail.
+    #[allow(clippy::too_many_arguments)]
+    pub fn execute_palette_command(
+        &mut self,
+        token: Option<EditorCommandToken>,
+        command: MappableCommand,
+        count: Option<NonZeroUsize>,
+        register: Option<char>,
+        active_slot: Option<ViewId>,
+        compositor: &mut Compositor,
+        editor: &mut Editor,
+        jobs: &mut Jobs,
+    ) -> Option<EditorInputOutcome> {
+        if let Some(token) = token {
+            if !self
+                .native_commands
+                .continuation
+                .as_ref()
+                .is_some_and(|pending| pending.continuation.kind == EditorContinuationKind::Ui)
+                || !self.begin_command_completion(token, editor)
+            {
+                return None;
+            }
+            self.native_commands.continuation = None;
+            self.native_commands.awaiting_host = false;
+        }
+        if self.native_commands.hosted {
+            self.set_hosted_active_context(
+                active_slot,
+                active_slot.and_then(|slot| editor.tree.try_get(slot).map(|view| view.doc)),
+            );
+            if !self.native_commands.prepare_new_input(editor) {
+                editor.set_error("Workspace command is awaiting host completion");
+                return Some(self.handle_input(None, compositor, editor, jobs));
+            }
+        }
+        self.native_commands
+            .pending_commands
+            .push_front(PendingCommand::Command {
+                command,
+                count,
+                register,
+                from_command_line: false,
+            });
+        Some(self.resume_workspace_commands(active_slot, compositor, editor, jobs))
+    }
+
+    /// Key sequences bound to each command name in `mode`, for the palette.
+    pub fn reverse_keymap(&self, mode: Mode) -> helix_term::keymap::ReverseKeymap {
+        self.native_commands
+            .keymaps
+            .map()
+            .get(&mode)
+            .map(|trie| trie.reverse_map())
+            .unwrap_or_default()
     }
 
     /// Only unbound insert-mode text goes to the platform's committed-text path.
@@ -2093,7 +2162,7 @@ impl NativeCommandInput {
                 }
 
                 for command in commands {
-                    if let Some(request) = native_picker_command(command) {
+                    if let Some(request) = native_picker_request(command, context) {
                         return KeymapDispatch::RequestPicker(request);
                     }
                     if let Some(request) = native_prompt_command(command) {
@@ -2145,7 +2214,7 @@ impl NativeCommandInput {
         context: &mut commands::Context<'_>,
         from_command_line: bool,
     ) -> KeymapDispatch {
-        if let Some(request) = native_picker_command(command) {
+        if let Some(request) = native_picker_request(command, context) {
             return KeymapDispatch::RequestPicker(request);
         }
         if let Some(request) = native_prompt_command(command) {
@@ -2580,8 +2649,41 @@ fn native_picker_command(command: &MappableCommand) -> Option<NativePickerReques
         }
         "code_action" => Some(NativePickerRequest::CodeActions),
         "hover" => Some(NativePickerRequest::HoverDocs),
+        "command_palette" => Some(NativePickerRequest::CommandPalette {
+            count: None,
+            register: None,
+        }),
         _ => None,
     }
+}
+
+fn native_picker_request(
+    command: &MappableCommand,
+    context: &commands::Context<'_>,
+) -> Option<NativePickerRequest> {
+    native_picker_command(command).map(|request| match request {
+        NativePickerRequest::CommandPalette { .. } => NativePickerRequest::CommandPalette {
+            count: context.count,
+            register: context.register,
+        },
+        request => request,
+    })
+}
+
+/// Commands the hosted dispatcher can run from the palette: the same set a
+/// key binding may reach through `dispatch_mapped_command`.
+pub(crate) fn palette_command_supported(command: &MappableCommand) -> bool {
+    native_command_supported(command)
+        || native_insert_command_supported(command)
+        || native_picker_command(command).is_some()
+        || native_prompt_command(command).is_some()
+        || native_file_navigation_command(command).is_some()
+        || native_lsp_navigation_command(command).is_some()
+        || native_workspace_command(command).is_some()
+        || native_viewport_cursor_command(command, None).is_some()
+        || native_page_cursor_command_supported(command)
+        || native_viewport_scroll_command(command, None).is_some()
+        || matches!(command.name(), "align_view_middle" | "record_macro")
 }
 
 fn native_lsp_navigation_command(command: &MappableCommand) -> Option<NativeLspNavigationRequest> {
@@ -6200,6 +6302,13 @@ mod tests {
         assert_eq!(
             native_picker_command(&MappableCommand::hover),
             Some(NativePickerRequest::HoverDocs)
+        );
+        assert_eq!(
+            native_picker_command(&MappableCommand::command_palette),
+            Some(NativePickerRequest::CommandPalette {
+                count: None,
+                register: None,
+            })
         );
         assert_eq!(native_picker_command(&MappableCommand::command_mode), None);
         assert_eq!(native_picker_command(&MappableCommand::normal_mode), None);

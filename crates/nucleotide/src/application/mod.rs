@@ -1031,6 +1031,12 @@ pub enum InputEvent {
         command: String,
     },
     CommandLine(String),
+    PaletteCommand {
+        token: Option<EditorCommandToken>,
+        command: helix_term::commands::MappableCommand,
+        count: Option<std::num::NonZeroUsize>,
+        register: Option<char>,
+    },
 }
 
 impl InputEvent {
@@ -3250,6 +3256,129 @@ impl Application {
         })
     }
 
+    /// Helix's command palette: keymap commands Nucleotide can run, typable
+    /// commands, and Nucleotide's own workspace commands, with the key
+    /// sequences bound to each in the current mode.
+    fn create_command_palette_picker(
+        &self,
+        count: Option<std::num::NonZeroUsize>,
+        register: Option<char>,
+    ) -> crate::picker::Picker {
+        use crate::picker_view::{ColumnData, PickerItem};
+        use crate::types::{PaletteAction, PaletteCommand, SemanticShortcutIntent};
+        use helix_term::commands::{MappableCommand, TYPABLE_COMMAND_LIST};
+
+        let keymap = self.editor_input.reverse_keymap(self.editor.mode());
+        let bindings = |name: &str| {
+            keymap
+                .get(name)
+                .map(|bindings| {
+                    bindings
+                        .iter()
+                        .map(|keys| keys.iter().map(|key| key.key_sequence_format()).collect())
+                        .collect::<Vec<String>>()
+                        .join(" ")
+                })
+                .unwrap_or_default()
+        };
+        let item = |label: String, bindings: String, doc: &str, action: PaletteAction| PickerItem {
+            label: label.into(),
+            sublabel: None,
+            data: Arc::new(PaletteCommand {
+                action,
+                count,
+                register,
+            }),
+            file_path: None,
+            vcs_status: None,
+            columns: Some(ColumnData::Command {
+                bindings,
+                doc: doc.lines().next().unwrap_or_default().to_string(),
+            }),
+        };
+
+        let mut items: Vec<PickerItem> = MappableCommand::STATIC_COMMAND_LIST
+            .iter()
+            .filter(|command| editor_input::palette_command_supported(command))
+            .map(|command| {
+                item(
+                    command.name().to_string(),
+                    bindings(command.name()),
+                    command.doc(),
+                    PaletteAction::Command(command.clone()),
+                )
+            })
+            .collect();
+        // Typable commands run as if submitted at the `:` prompt; those that
+        // need arguments open the prompt with the command name typed.
+        items.extend(TYPABLE_COMMAND_LIST.iter().map(|command| {
+            let action = if command.signature.positionals.0 > 0 {
+                PaletteAction::Prompt(format!("{} ", command.name))
+            } else {
+                PaletteAction::CommandLine(command.name.to_string())
+            };
+            item(
+                format!(":{}", command.name),
+                bindings(command.name),
+                command.doc,
+                action,
+            )
+        }));
+        for (name, doc) in [
+            ("toggle-file-tree", "Show or hide the project file tree"),
+            (
+                "peek-diff-change",
+                "Show or hide the inline diff of the change under the cursor",
+            ),
+        ] {
+            items.push(item(
+                format!(":{name}"),
+                bindings(name),
+                doc,
+                PaletteAction::Command(MappableCommand::Typable {
+                    name: name.to_string(),
+                    args: String::new(),
+                    doc: doc.to_string(),
+                }),
+            ));
+        }
+        items.push(item(
+            ":commit".to_string(),
+            bindings("commit"),
+            "Open the commit tab",
+            PaletteAction::CommandLine("commit".to_string()),
+        ));
+        items.extend(
+            crate::completions::RUNNABLE_COMMANDS
+                .iter()
+                .map(|(name, doc)| {
+                    item(
+                        format!(":{name}"),
+                        String::new(),
+                        doc,
+                        PaletteAction::CommandLine((*name).to_string()),
+                    )
+                }),
+        );
+        items.push(item(
+            "new_terminal".to_string(),
+            "C-`".to_string(),
+            "Open a new terminal in the dock",
+            PaletteAction::Shortcut(SemanticShortcutIntent::ToggleTerminal),
+        ));
+
+        crate::picker::Picker::native("Command Palette", items, |_index| {
+            // The overlay runs the chosen command from its typed item data.
+        })
+    }
+
+    /// The palette from a menu: no count or register, and no key sequence
+    /// waiting on it.
+    pub fn show_command_palette(&mut self, cx: &mut gpui::Context<crate::Core>) {
+        let picker = self.create_command_palette_picker(None, None);
+        cx.emit(crate::Update::Picker(picker));
+    }
+
     fn create_jumplist_picker(&mut self) -> Option<crate::picker::Picker> {
         use crate::picker_view::PickerItem;
 
@@ -3582,6 +3711,26 @@ impl Application {
                             &mut self.jobs,
                         )
                     }
+                    InputEvent::PaletteCommand {
+                        token,
+                        command,
+                        count,
+                        register,
+                    } => {
+                        let Some(outcome) = self.editor_input.execute_palette_command(
+                            token,
+                            command,
+                            count,
+                            register,
+                            active_slot,
+                            &mut self.compositor,
+                            &mut self.editor,
+                            &mut self.jobs,
+                        ) else {
+                            return;
+                        };
+                        outcome
+                    }
                     InputEvent::Semantic(_) => unreachable!(),
                 };
                 self.dispatch_editor_input_outcome(outcome, is_navigation_repeat, &handle, cx);
@@ -3746,143 +3895,10 @@ impl Application {
             );
         }
 
-        if let Some(request) = outcome.picker_requested {
-            match request {
-                editor_input::NativePickerRequest::File => {
-                    self.emit_native_ui_update(crate::Update::ShowFilePicker, continuation, cx);
-                }
-                editor_input::NativePickerRequest::FileAt(path) => {
-                    let workspace_backend = self.workspace_backend.clone();
-                    let workspace_identity = workspace_backend.identity();
-                    if should_stat_picker_root_with_backend(&workspace_identity) {
-                        self.editor
-                            .set_status(format!("Checking file picker path: {}", path.display()));
-                        let runtime_handle = handle.clone();
-                        cx.spawn(async move |core, cx| {
-                            let path_for_stat = path.clone();
-                            let path_exists = match runtime_handle
-                                .spawn(async move {
-                                    workspace_backend.stat(&path_for_stat).await.is_ok()
-                                })
-                                .await
-                            {
-                                Ok(path_exists) => path_exists,
-                                Err(error) => {
-                                    warn!(
-                                        error = %error,
-                                        "File picker path stat task failed"
-                                    );
-                                    false
-                                }
-                            };
-
-                            if let Some(core) = core.upgrade() {
-                                core.update(cx, |core, cx| {
-                                    if path_exists {
-                                        core.emit_native_ui_update(
-                                            crate::Update::ShowFilePickerAt(path),
-                                            continuation,
-                                            cx,
-                                        );
-                                    } else {
-                                        core.fail_native_command(
-                                            continuation,
-                                            format!(
-                                                "File picker path does not exist: {}",
-                                                path.display()
-                                            ),
-                                        );
-                                    }
-                                });
-                            }
-                        })
-                        .detach();
-                        return;
-                    }
-
-                    if path.exists() {
-                        self.emit_native_ui_update(
-                            crate::Update::ShowFilePickerAt(path),
-                            continuation,
-                            cx,
-                        );
-                    } else {
-                        self.fail_native_command(
-                            continuation,
-                            format!("File picker path does not exist: {}", path.display()),
-                        );
-                    }
-                }
-                editor_input::NativePickerRequest::FileCurrentDirectory => {
-                    let cwd = helix_stdx::env::current_working_dir();
-                    let workspace_identity = self.workspace_backend.identity();
-                    if let Some(directory) = file_picker_current_directory(
-                        &workspace_identity,
-                        self.project_directory.as_deref(),
-                        cwd,
-                    ) {
-                        self.emit_native_ui_update(
-                            crate::Update::ShowFilePickerAt(directory),
-                            continuation,
-                            cx,
-                        );
-                    } else {
-                        self.fail_native_command(
-                            continuation,
-                            "Current working directory does not exist".into(),
-                        );
-                    }
-                }
-                editor_input::NativePickerRequest::FileCurrentBufferDirectory => {
-                    let current_buffer_directory = self
-                        .editor
-                        .tree
-                        .try_get(self.editor.tree.focus)
-                        .and_then(|view| self.editor.document(view.doc))
-                        .and_then(|doc| doc.path())
-                        .and_then(|path| path.parent())
-                        .map(Path::to_path_buf);
-
-                    if let Some(path) = current_buffer_directory {
-                        self.emit_native_ui_update(
-                            crate::Update::ShowFilePickerAt(path),
-                            continuation,
-                            cx,
-                        );
-                    } else {
-                        self.fail_native_command(
-                            continuation,
-                            "current buffer has no path or parent".into(),
-                        );
-                    }
-                }
-                editor_input::NativePickerRequest::Buffer => {
-                    self.emit_native_ui_update(crate::Update::ShowBufferPicker, continuation, cx);
-                }
-                editor_input::NativePickerRequest::JumpList => {
-                    if let Some(picker) = self.create_jumplist_picker() {
-                        self.emit_native_ui_update(crate::Update::Picker(picker), continuation, cx);
-                    } else {
-                        if let Some(continuation) = continuation {
-                            self.editor_input
-                                .cancel_command_continuation(continuation.token, &mut self.editor);
-                        }
-                        self.editor.set_status("Jumplist is empty");
-                    }
-                }
-                editor_input::NativePickerRequest::Symbols { workspace } => {
-                    self.trigger_lsp_symbol_picker_with_continuation(workspace, continuation, cx);
-                }
-                editor_input::NativePickerRequest::Diagnostics { workspace } => {
-                    self.emit_diagnostics_picker_with_continuation(workspace, continuation, cx);
-                }
-                editor_input::NativePickerRequest::CodeActions => {
-                    self.emit_native_ui_update(crate::Update::ShowCodeActions, continuation, cx);
-                }
-                editor_input::NativePickerRequest::HoverDocs => {
-                    self.emit_native_ui_update(crate::Update::ShowHoverDocs, continuation, cx);
-                }
-            }
+        if let Some(request) = outcome.picker_requested
+            && self.dispatch_picker_request(request, continuation, handle, cx)
+        {
+            return;
         }
 
         if !is_navigation_repeat || has_explicit_ui_request {
@@ -3892,6 +3908,157 @@ impl Application {
         if !is_navigation_repeat || !selection_or_viewport_updated {
             cx.emit(crate::Update::Redraw);
         }
+    }
+
+    /// Returns true when the picker opens later, after an async check.
+    fn dispatch_picker_request(
+        &mut self,
+        request: editor_input::NativePickerRequest,
+        continuation: Option<EditorContinuation>,
+        handle: &tokio::runtime::Handle,
+        cx: &mut gpui::Context<crate::Core>,
+    ) -> bool {
+        match request {
+            editor_input::NativePickerRequest::File => {
+                self.emit_native_ui_update(crate::Update::ShowFilePicker, continuation, cx);
+            }
+            editor_input::NativePickerRequest::FileAt(path) => {
+                let workspace_backend = self.workspace_backend.clone();
+                let workspace_identity = workspace_backend.identity();
+                if should_stat_picker_root_with_backend(&workspace_identity) {
+                    self.editor
+                        .set_status(format!("Checking file picker path: {}", path.display()));
+                    let runtime_handle = handle.clone();
+                    cx.spawn(async move |core, cx| {
+                        let path_for_stat = path.clone();
+                        let path_exists = match runtime_handle
+                            .spawn(
+                                async move { workspace_backend.stat(&path_for_stat).await.is_ok() },
+                            )
+                            .await
+                        {
+                            Ok(path_exists) => path_exists,
+                            Err(error) => {
+                                warn!(
+                                    error = %error,
+                                    "File picker path stat task failed"
+                                );
+                                false
+                            }
+                        };
+
+                        if let Some(core) = core.upgrade() {
+                            core.update(cx, |core, cx| {
+                                if path_exists {
+                                    core.emit_native_ui_update(
+                                        crate::Update::ShowFilePickerAt(path),
+                                        continuation,
+                                        cx,
+                                    );
+                                } else {
+                                    core.fail_native_command(
+                                        continuation,
+                                        format!(
+                                            "File picker path does not exist: {}",
+                                            path.display()
+                                        ),
+                                    );
+                                }
+                            });
+                        }
+                    })
+                    .detach();
+                    return true;
+                }
+
+                if path.exists() {
+                    self.emit_native_ui_update(
+                        crate::Update::ShowFilePickerAt(path),
+                        continuation,
+                        cx,
+                    );
+                } else {
+                    self.fail_native_command(
+                        continuation,
+                        format!("File picker path does not exist: {}", path.display()),
+                    );
+                }
+            }
+            editor_input::NativePickerRequest::FileCurrentDirectory => {
+                let cwd = helix_stdx::env::current_working_dir();
+                let workspace_identity = self.workspace_backend.identity();
+                if let Some(directory) = file_picker_current_directory(
+                    &workspace_identity,
+                    self.project_directory.as_deref(),
+                    cwd,
+                ) {
+                    self.emit_native_ui_update(
+                        crate::Update::ShowFilePickerAt(directory),
+                        continuation,
+                        cx,
+                    );
+                } else {
+                    self.fail_native_command(
+                        continuation,
+                        "Current working directory does not exist".into(),
+                    );
+                }
+            }
+            editor_input::NativePickerRequest::FileCurrentBufferDirectory => {
+                let current_buffer_directory = self
+                    .editor
+                    .tree
+                    .try_get(self.editor.tree.focus)
+                    .and_then(|view| self.editor.document(view.doc))
+                    .and_then(|doc| doc.path())
+                    .and_then(|path| path.parent())
+                    .map(Path::to_path_buf);
+
+                if let Some(path) = current_buffer_directory {
+                    self.emit_native_ui_update(
+                        crate::Update::ShowFilePickerAt(path),
+                        continuation,
+                        cx,
+                    );
+                } else {
+                    self.fail_native_command(
+                        continuation,
+                        "current buffer has no path or parent".into(),
+                    );
+                }
+            }
+            editor_input::NativePickerRequest::Buffer => {
+                self.emit_native_ui_update(crate::Update::ShowBufferPicker, continuation, cx);
+            }
+            editor_input::NativePickerRequest::JumpList => {
+                if let Some(picker) = self.create_jumplist_picker() {
+                    self.emit_native_ui_update(crate::Update::Picker(picker), continuation, cx);
+                } else {
+                    if let Some(continuation) = continuation {
+                        self.editor_input
+                            .cancel_command_continuation(continuation.token, &mut self.editor);
+                    }
+                    self.editor.set_status("Jumplist is empty");
+                }
+            }
+            editor_input::NativePickerRequest::Symbols { workspace } => {
+                self.trigger_lsp_symbol_picker_with_continuation(workspace, continuation, cx);
+            }
+            editor_input::NativePickerRequest::Diagnostics { workspace } => {
+                self.emit_diagnostics_picker_with_continuation(workspace, continuation, cx);
+            }
+            editor_input::NativePickerRequest::CodeActions => {
+                self.emit_native_ui_update(crate::Update::ShowCodeActions, continuation, cx);
+            }
+            editor_input::NativePickerRequest::HoverDocs => {
+                self.emit_native_ui_update(crate::Update::ShowHoverDocs, continuation, cx);
+            }
+            editor_input::NativePickerRequest::CommandPalette { count, register } => {
+                let picker = self.create_command_palette_picker(count, register);
+                self.emit_native_ui_update(crate::Update::Picker(picker), continuation, cx);
+            }
+        }
+        false
     }
 
     #[cfg(test)]

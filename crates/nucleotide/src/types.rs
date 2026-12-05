@@ -62,6 +62,25 @@ pub struct GlobalSearchLocation {
     pub line: usize,
 }
 
+/// What choosing a command palette entry does.
+#[derive(Debug, Clone)]
+pub enum PaletteAction {
+    /// Queue a keymap command, with the palette's count and register.
+    Command(helix_term::commands::MappableCommand),
+    /// Submit a command line exactly as the `:` prompt would.
+    CommandLine(String),
+    /// Open the `:` prompt with this text, for commands that need arguments.
+    Prompt(String),
+    Shortcut(SemanticShortcutIntent),
+}
+
+#[derive(Debug, Clone)]
+pub struct PaletteCommand {
+    pub action: PaletteAction,
+    pub count: Option<std::num::NonZeroUsize>,
+    pub register: Option<char>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiagnosticLocation {
     pub doc_id: helix_view::DocumentId,
@@ -196,6 +215,11 @@ pub enum Update {
     ShowCommit,
     DocumentSaveFailed(String),
     SemanticShortcut(SemanticShortcutIntent),
+    /// A command palette entry was chosen; the continuation is the palette's.
+    RunPaletteCommand {
+        command: PaletteCommand,
+        continuation: Option<crate::application::editor_input::EditorContinuation>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -298,6 +322,9 @@ impl std::fmt::Debug for Update {
             Update::RunTask(task) => write!(f, "RunTask({:?})", task.label()),
             Update::ToggleFileTree => write!(f, "ToggleFileTree"),
             Update::PeekDiffChange => write!(f, "PeekDiffChange"),
+            Update::RunPaletteCommand { command, .. } => {
+                write!(f, "RunPaletteCommand({:?})", command.action)
+            }
             Update::ShowCommit => write!(f, "ShowCommit"),
             Update::DocumentSaveFailed(error) => write!(f, "DocumentSaveFailed({error})"),
             Update::SemanticShortcut(intent) => {

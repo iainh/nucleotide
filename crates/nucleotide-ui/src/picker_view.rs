@@ -68,6 +68,8 @@ pub enum ColumnData {
         code: Option<String>,
         tags: Vec<helix_core::diagnostic::DiagnosticTag>,
     },
+    /// Command palette row: the item label is the command name, matched alone.
+    Command { bindings: String, doc: String },
 }
 
 #[derive(Clone, Debug)]
@@ -796,6 +798,7 @@ impl PickerView {
                         text.push_str(Self::diagnostic_tag_label(tag));
                     }
                 }
+                ColumnData::Command { .. } => {}
             }
         }
 
@@ -2025,6 +2028,45 @@ impl PickerView {
                                                                         )
                                                                         .into_any_element()
                                                                     }
+                                                                    Some(ColumnData::Command { bindings, doc }) => div()
+                                                                        .flex()
+                                                                        .flex_1()
+                                                                        .w_full()
+                                                                        .min_w(px(0.0))
+                                                                        .items_center()
+                                                                        .gap_3()
+                                                                        .font_family(Self::ui_font_family(cx))
+                                                                        .child(
+                                                                            div()
+                                                                                .w(px(240.0))
+                                                                                .flex_shrink_0()
+                                                                                .overflow_hidden()
+                                                                                .text_ellipsis()
+                                                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                                                .child(item.label.clone()),
+                                                                        )
+                                                                        .child(
+                                                                            div()
+                                                                                .w(px(120.0))
+                                                                                .flex_shrink_0()
+                                                                                .overflow_hidden()
+                                                                                .text_ellipsis()
+                                                                                .text_size(cx.global::<crate::Theme>().tokens.sizes.text_sm)
+                                                                                .text_color(picker.style.modal_style.prompt_text)
+                                                                                .child(bindings.clone()),
+                                                                        )
+                                                                        .child(
+                                                                            div()
+                                                                                .flex_1()
+                                                                                .min_w(px(0.0))
+                                                                                .overflow_hidden()
+                                                                                .text_ellipsis()
+                                                                                .whitespace_nowrap()
+                                                                                .text_size(cx.global::<crate::Theme>().tokens.sizes.text_sm)
+                                                                                .text_color(picker.style.modal_style.prompt_text)
+                                                                                .child(doc.clone()),
+                                                                        )
+                                                                        .into_any_element(),
                                                                     Some(ColumnData::Diagnostic { .. }) => picker
                                                                         .render_diagnostic_item(
                                                                             item,

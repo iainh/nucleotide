@@ -896,7 +896,8 @@ use nucleotide::actions::updates::Check as CheckForUpdates;
 use nucleotide::actions::window::{Hide, HideOthers, ShowAll};
 use nucleotide::actions::workspace::{
     FindReferences, GoToDefinition, NewFile, NewWindow, ShowBufferPicker, ShowCodeActions,
-    ShowCommandPrompt, ShowFileFinder, ShowSymbolPicker, ShowWorkspaceSymbolPicker,
+    ShowCommandPalette, ShowCommandPrompt, ShowFileFinder, ShowSymbolPicker,
+    ShowWorkspaceSymbolPicker,
 };
 use nucleotide::actions::{
     completion::TriggerCompletion,
@@ -1013,6 +1014,7 @@ fn app_menus() -> Vec<Menu> {
         ]),
         Menu::new("Go").items([
             MenuItem::action("Command Prompt…", ShowCommandPrompt),
+            MenuItem::action("Command Palette…", ShowCommandPalette),
             MenuItem::separator(),
             MenuItem::action("Go to File…", ShowFileFinder),
             MenuItem::action("Open Buffer…", ShowBufferPicker),
@@ -1909,6 +1911,7 @@ mod tests {
                 "Go",
                 vec![
                     Box::new(ShowCommandPrompt) as Box<dyn gpui::Action>,
+                    Box::new(ShowCommandPalette),
                     Box::new(ShowSymbolPicker),
                     Box::new(GoToDefinition),
                     Box::new(NextDiagnostic),

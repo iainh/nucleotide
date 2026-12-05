@@ -6806,6 +6806,41 @@ impl Workspace {
         self.execute_raw_command_with_continuation(&command, continuation, cx);
     }
 
+    fn run_palette_command(
+        &mut self,
+        command: crate::types::PaletteCommand,
+        continuation: Option<crate::application::editor_input::EditorContinuation>,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::types::PaletteAction;
+        match command.action {
+            PaletteAction::Command(mappable) => self.execute_input_event(
+                InputEvent::PaletteCommand {
+                    token: continuation.map(|continuation| continuation.token),
+                    command: mappable,
+                    count: command.count,
+                    register: command.register,
+                },
+                cx,
+            ),
+            PaletteAction::CommandLine(line) => {
+                self.ui_continuation = continuation;
+                self.handle_command_submitted(&line, cx);
+            }
+            PaletteAction::Prompt(input) => {
+                let prompt = crate::prompt::Prompt::native(":", input, |_| {}).with_cancel(|| {});
+                self.core.update(cx, |_, cx| {
+                    cx.emit(crate::Update::NativeUiContinuation(continuation));
+                    cx.emit(crate::Update::Prompt(prompt));
+                });
+            }
+            PaletteAction::Shortcut(intent) => {
+                self.ui_continuation = continuation;
+                self.handle_event(&crate::Update::SemanticShortcut(intent), cx);
+            }
+        }
+    }
+
     fn handle_runnable_command(&mut self, command: &str, cx: &mut Context<Self>) -> bool {
         match command.trim().trim_start_matches(':') {
             "run" | "runnables" | "show-runnables" => {
@@ -6838,13 +6873,26 @@ impl Workspace {
         continuation: Option<crate::application::editor_input::EditorContinuation>,
         cx: &mut Context<Self>,
     ) {
+        nucleotide_logging::debug!(command = %command, "Executing raw command");
+        self.execute_input_event(
+            match continuation {
+                Some(continuation) => InputEvent::SubmitCommand {
+                    token: continuation.token,
+                    command: command.to_string(),
+                },
+                None => InputEvent::CommandLine(command.to_string()),
+            },
+            cx,
+        );
+    }
+
+    /// Run a command through Helix's command system, then reflect its status,
+    /// theme, quit request and view-tree changes in the workspace.
+    fn execute_input_event(&mut self, event: InputEvent, cx: &mut Context<Self>) {
         use nucleotide_logging::debug;
-        // Execute the command through helix's command system
         let core = self.core.clone();
         let handle = self.handle.clone();
         let handle_for_command = handle.clone();
-
-        debug!(command = %command, "Executing raw command");
 
         let theme_before = core.read(cx).editor.theme.name().to_string();
         // Log current bufferline config before execution
@@ -6855,17 +6903,7 @@ impl Workspace {
             let _guard = handle_for_command.enter();
 
             core.editor.clear_status();
-            core.handle_input_event(
-                match continuation {
-                    Some(continuation) => InputEvent::SubmitCommand {
-                        token: continuation.token,
-                        command: command.to_string(),
-                    },
-                    None => InputEvent::CommandLine(command.to_string()),
-                },
-                cx,
-                handle_for_command.clone(),
-            );
+            core.handle_input_event(event, cx, handle_for_command.clone());
 
             // Always trigger a redraw after command execution to reflect any config changes
             cx.emit(crate::Update::Redraw);
@@ -8366,6 +8404,12 @@ impl Workspace {
             }
             crate::Update::ContinueCommand(token) => {
                 self.resume_command_continuation(*token, cx);
+            }
+            crate::Update::RunPaletteCommand {
+                command,
+                continuation,
+            } => {
+                self.run_palette_command(command.clone(), *continuation, cx);
             }
             crate::Update::WorkspaceCommand {
                 request,
@@ -12943,6 +12987,13 @@ impl Render for Workspace {
                         window,
                         cx,
                     );
+                },
+            ))
+            .on_action(cx.listener(
+                |workspace, _: &crate::actions::workspace::ShowCommandPalette, _, cx| {
+                    workspace
+                        .core
+                        .update(cx, |core, cx| core.show_command_palette(cx));
                 },
             ))
             .on_action(cx.listener(

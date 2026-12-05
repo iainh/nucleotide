@@ -164,6 +164,7 @@ pub mod workspace {
             NewFile,
             NewWindow,
             ShowCommandPrompt,
+            ShowCommandPalette,
             ShowSymbolPicker,
             ShowWorkspaceSymbolPicker,
             GoToDefinition,

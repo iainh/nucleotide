@@ -3354,6 +3354,39 @@ fn clicking_outside_prompt_or_picker_returns_keys_to_the_editor(cx: &mut gpui::T
 }
 
 #[gpui::test]
+fn command_palette_runs_the_chosen_command_with_the_typed_count(cx: &mut gpui::TestAppContext) {
+    let _runtime = TEST_RUNTIME.enter();
+    let root = tempdir().unwrap();
+    let path = root.path().join("palette.txt");
+    fs::write(&path, "a\nb\nc\nd\ne\n").unwrap();
+    let (core, workspace, cx) = new_test_workspace(cx, &path);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.focus_editor(window, cx)
+    });
+    let cursor_line = |core: &Entity<Application>, cx: &mut gpui::VisualTestContext| {
+        core.read_with(cx, |core, _| {
+            let view = core.editor.tree.get(core.editor.tree.focus);
+            let doc = &core.editor.documents[&view.doc];
+            doc.selection(view.id)
+                .primary()
+                .cursor_line(doc.text().slice(..))
+        })
+    };
+
+    cx.simulate_keystrokes("2 space ?");
+    cx.run_until_parked();
+    cx.simulate_input("move_line_down");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(cursor_line(&core, cx), 2, "the count typed before space ?");
+
+    // The palette hands keys back to the editor once it closes.
+    cx.simulate_keystrokes("j");
+    cx.run_until_parked();
+    assert_eq!(cursor_line(&core, cx), 3);
+}
+
+#[gpui::test]
 fn clicking_the_editor_cancels_a_pending_key_sequence(cx: &mut gpui::TestAppContext) {
     use gpui::{Modifiers, point, px};
     let _runtime = TEST_RUNTIME.enter();
