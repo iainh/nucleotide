@@ -277,6 +277,12 @@ impl EditorInputBridge {
             .set_active_context(active_slot, active_document);
     }
 
+    /// Drop a half-typed key sequence (and its key-hint popup) or a pending
+    /// next-key callback, such as `space` or `f`, when the user clicks instead.
+    pub fn cancel_pending_keys(&mut self, editor: &mut Editor) {
+        self.native_commands.cancel_pending_keys(editor);
+    }
+
     /// Cancel the suspended mapping after a failed/rejected host operation.
     pub fn cancel_workspace_commands(&mut self, editor: &mut Editor) {
         self.native_commands.cancel_pending(editor);
@@ -1064,6 +1070,18 @@ impl NativeCommandInput {
             next_token: 0,
             focus_generation: 0,
         }
+    }
+
+    fn cancel_pending_keys(&mut self, editor: &mut Editor) {
+        self.on_next_key = None;
+        if !self.keymaps.pending().is_empty() {
+            let null_key = KeyEvent {
+                code: KeyCode::Null,
+                modifiers: KeyModifiers::empty(),
+            };
+            let _ = self.keymaps.get(editor.mode(), null_key);
+        }
+        editor.autoinfo = self.keymaps.sticky().map(|node| node.infobox());
     }
 
     fn take_reset_diff_change_executed(&mut self) -> bool {

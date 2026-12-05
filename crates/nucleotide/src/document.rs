@@ -85,6 +85,18 @@ fn focus_editor_view(core: &Entity<Core>, view_id: ViewId, cx: &mut App) {
     });
 }
 
+/// A click elsewhere abandons a half-typed key sequence such as `space`, so
+/// the next key is not read as its continuation and its key hints close.
+fn cancel_pending_keys(core: &Entity<Core>, cx: &mut App) {
+    core.update(cx, |core, cx| {
+        let had_key_hints = core.editor.autoinfo.is_some();
+        core.editor_input.cancel_pending_keys(&mut core.editor);
+        if had_key_hints {
+            cx.emit(crate::Update::Redraw);
+        }
+    });
+}
+
 /// A heading to scroll to once a linked Markdown file opens in this view.
 struct PendingMarkdownAnchor {
     /// The document the link was clicked in, shown until the target opens.
@@ -461,6 +473,7 @@ impl DocumentView {
         })
         .detach();
         cx.on_blur(&self.focus, window, |view, _window, cx| {
+            cancel_pending_keys(&view.core, cx);
             view.cancel_native_composition(cx);
             view.dismiss_hover_card(cx);
             view.editor_state.clear_pointer_selection();
@@ -1628,6 +1641,7 @@ impl Render for DocumentView {
                                 view.cancel_native_composition(cx);
                                 view.dismiss_hover_card(cx);
                             });
+                            cancel_pending_keys(&core, cx);
                         }
                         if phase == EditorPointerSelectionPhase::Begin
                             && let Some(line) = editor_state.gutter_diff_line_at(event.position)

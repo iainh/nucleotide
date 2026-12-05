@@ -3354,6 +3354,39 @@ fn clicking_outside_prompt_or_picker_returns_keys_to_the_editor(cx: &mut gpui::T
 }
 
 #[gpui::test]
+fn clicking_the_editor_cancels_a_pending_key_sequence(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, point, px};
+    let _runtime = TEST_RUNTIME.enter();
+    let root = tempdir().unwrap();
+    let path = root.path().join("pending.txt");
+    fs::write(&path, "\n").unwrap();
+    let (core, workspace, cx) = new_test_workspace(cx, &path);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.focus_editor(window, cx)
+    });
+    let slot = core.read_with(cx, |core, _| core.editor.tree.focus);
+    let pane = workspace.read_with(cx, |workspace, _| workspace.pane_id_for_slot(slot).unwrap());
+    let selector = Box::leak(format!("editor-pane-{pane:?}").into_boxed_str());
+    cx.update(|window, cx| window.draw(cx).clear());
+    let body = cx.debug_bounds(selector).expect("editor pane rendered");
+
+    cx.simulate_keystrokes("space");
+    core.read_with(cx, |core, _| assert!(core.editor.autoinfo.is_some()));
+    cx.simulate_click(body.center() + point(px(0.0), px(40.0)), Modifiers::none());
+    cx.run_until_parked();
+    core.read_with(cx, |core, _| assert!(core.editor.autoinfo.is_none()));
+
+    // Without the cancel, `i` would complete `space i` instead of inserting.
+    cx.simulate_keystrokes("i");
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("escape");
+    core.read_with(cx, |core, _| {
+        let doc = core.editor.tree.get(slot).doc;
+        assert_eq!(core.editor.documents[&doc].text().to_string(), "x\n");
+    });
+}
+
+#[gpui::test]
 fn workspace_focus_follows_splits_and_overlay_dismissal_without_stealing_tree_focus(
     cx: &mut gpui::TestAppContext,
 ) {
