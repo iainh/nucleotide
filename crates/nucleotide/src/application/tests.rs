@@ -3387,6 +3387,31 @@ fn clicking_the_editor_cancels_a_pending_key_sequence(cx: &mut gpui::TestAppCont
 }
 
 #[gpui::test]
+fn focus_returned_to_the_workspace_reaches_the_editor(cx: &mut gpui::TestAppContext) {
+    use gpui::Focusable;
+    let _runtime = TEST_RUNTIME.enter();
+    let root = tempdir().unwrap();
+    let path = root.path().join("workspace-focus.txt");
+    fs::write(&path, "\n").unwrap();
+    let (core, workspace, cx) = new_test_workspace(cx, &path);
+    // Popup menus, cancelled modals and clicks on chrome hand focus back to
+    // the workspace handle itself.
+    cx.update(|window, cx| {
+        let handle = workspace.focus_handle(cx);
+        window.focus(&handle, cx);
+        window.draw(cx).clear();
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("i");
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("escape");
+    core.read_with(cx, |core, _| {
+        let doc = core.editor.tree.get(core.editor.tree.focus).doc;
+        assert_eq!(core.editor.documents[&doc].text().to_string(), "x\n");
+    });
+}
+
+#[gpui::test]
 fn workspace_focus_follows_splits_and_overlay_dismissal_without_stealing_tree_focus(
     cx: &mut gpui::TestAppContext,
 ) {

@@ -3814,6 +3814,18 @@ impl Workspace {
         })
         .detach();
 
+        // The workspace handle itself cannot route keys to Helix while a pane
+        // is active. Popup menus, restored modal focus and clicks on chrome
+        // (track_focus) all land here, so hand focus on to the active surface.
+        cx.on_focus(&focus_handle, window, |workspace, window, cx| {
+            if !workspace.overlay.read(cx).has_focusable_overlay()
+                && !workspace.modal_layer.read(cx).has_active_modal()
+            {
+                workspace.focus_editor(window, cx);
+            }
+        })
+        .detach();
+
         cx.observe(&notifications, |_, _, cx| {
             cx.notify();
         })
@@ -4509,7 +4521,13 @@ impl Workspace {
             return menu;
         }
 
-        let action_context = self.focus_handle.clone();
+        // Closing the menu returns focus to the tree; its actions still bubble
+        // to the workspace from there.
+        let action_context = self
+            .file_tree
+            .as_ref()
+            .map(|tree| tree.focus_handle(cx))
+            .unwrap_or_else(|| self.focus_handle.clone());
         let menu = PopupMenu::build(window, cx, move |mut menu, _window, _cx| {
             menu = menu.action_context(action_context);
             for intent in Workspace::context_menu_intents().iter().copied() {
