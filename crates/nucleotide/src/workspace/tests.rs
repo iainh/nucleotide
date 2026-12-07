@@ -5,7 +5,7 @@ use super::global_search::{
 };
 use super::image_viewer::{remote_image_cache_dir, remote_image_cache_path};
 use super::pickers::{
-    FILE_PICKER_PREVIEW_MAX_BYTES, code_action_enabled, code_action_metadata_label,
+    FILE_PICKER_PREVIEW_MAX_BYTES, code_action_enabled, code_action_group,
     file_picker_decode_preview_text, file_picker_items_from_backend,
     file_picker_preview_text_from_backend, file_picker_preview_text_from_backend_async,
     file_picker_search_result_from_backend, sort_code_actions_like_helix,
@@ -1217,39 +1217,46 @@ fn code_action_enabled_filters_disabled_actions_like_helix() {
 }
 
 #[test]
-fn code_action_metadata_label_includes_available_lsp_metadata() {
-    let mut action = match test_code_action(
-        "quick fix",
-        Some(lsp::CodeActionKind::QUICKFIX),
-        true,
-        true,
-        false,
-    ) {
-        lsp::CodeActionOrCommand::CodeAction(action) => action,
-        lsp::CodeActionOrCommand::Command(_) => unreachable!(),
+fn code_action_group_names_the_text_its_diagnostic_covers() {
+    let text = helix_core::Rope::from("/// The average color.\nfn main() {}\n");
+    let diagnostic = lsp::Diagnostic {
+        range: lsp::Range::new(lsp::Position::new(0, 16), lsp::Position::new(0, 21)),
+        severity: Some(lsp::DiagnosticSeverity::HINT),
+        message: "Canadian English prefers “colour”\nmore detail".to_string(),
+        ..Default::default()
     };
-    action.data = Some(serde_json::json!({ "token": "lazy" }));
-
-    let label = code_action_metadata_label(
-        &lsp::CodeActionOrCommand::CodeAction(action),
-        "rust-analyzer",
-    );
-
-    assert_eq!(
-        label,
-        "quickfix · preferred · fixes diagnostics · resolves on apply · rust-analyzer"
-    );
-
-    let command = lsp::CodeActionOrCommand::Command(lsp::Command {
-        title: "Run command".to_string(),
-        command: "server.command".to_string(),
-        arguments: None,
+    let fix = lsp::CodeActionOrCommand::CodeAction(lsp::CodeAction {
+        title: "Change to “colour”".to_string(),
+        kind: Some(lsp::CodeActionKind::QUICKFIX),
+        diagnostics: Some(vec![diagnostic]),
+        ..Default::default()
     });
 
+    let group = code_action_group(&fix, "collins-lsp", &text, helix_lsp::OffsetEncoding::Utf16);
+    assert_eq!(group.title, "color");
     assert_eq!(
-        code_action_metadata_label(&command, "test-ls"),
-        "command: server.command · test-ls"
+        group.detail.as_deref(),
+        Some("Canadian English prefers “colour”")
     );
+    assert_eq!(group.severity, Some(helix_core::diagnostic::Severity::Hint));
+    assert_eq!(group.server, "collins-lsp");
+
+    let refactor = test_code_action(
+        "Extract into variable",
+        Some(lsp::CodeActionKind::REFACTOR_EXTRACT),
+        false,
+        false,
+        false,
+    );
+    let group = code_action_group(
+        &refactor,
+        "rust-analyzer",
+        &text,
+        helix_lsp::OffsetEncoding::Utf16,
+    );
+    assert_eq!(group.title, "Refactor");
+    assert_eq!(group.detail, None);
+    assert_eq!(group.severity, None);
 }
 
 #[test]
@@ -1292,7 +1299,7 @@ fn code_actions_sort_like_helix_by_category_and_relevance() {
         ),
     ];
 
-    sort_code_actions_like_helix(&mut actions);
+    sort_code_actions_like_helix(&mut actions, |action| action);
 
     let titles = actions.iter().map(code_action_title).collect::<Vec<_>>();
 

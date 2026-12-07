@@ -664,45 +664,82 @@ fn code_action_label(action: &lsp::CodeActionOrCommand) -> &str {
     }
 }
 
-pub(super) fn code_action_metadata_label(
+/// The header an action is listed under: the first diagnostic it fixes, shown as the
+/// text that diagnostic covers, or else its kind.
+pub(super) fn code_action_group(
     action: &lsp::CodeActionOrCommand,
     server_name: &str,
-) -> String {
-    let mut parts = Vec::new();
+    doc_text: &helix_core::Rope,
+    offset: helix_lsp::OffsetEncoding,
+) -> crate::picker_view::CodeActionGroup {
+    use helix_core::diagnostic::Severity;
 
-    match action {
-        lsp::CodeActionOrCommand::Command(command) => {
-            parts.push(format!("command: {}", command.command));
-        }
-        lsp::CodeActionOrCommand::CodeAction(code_action) => {
-            parts.push(
-                code_action
-                    .kind
-                    .as_ref()
-                    .map(|kind| kind.as_str().to_string())
-                    .unwrap_or_else(|| "code action".to_string()),
-            );
-
-            if code_action.is_preferred == Some(true) {
-                parts.push("preferred".to_string());
-            }
-            if code_action_fixes_diagnostics(action) {
-                parts.push("fixes diagnostics".to_string());
-            }
-            if code_action.data.is_some()
-                && (code_action.edit.is_none() || code_action.command.is_none())
-            {
-                parts.push("resolves on apply".to_string());
-            }
-        }
+    let diagnostic = match action {
+        lsp::CodeActionOrCommand::CodeAction(lsp::CodeAction {
+            diagnostics: Some(diagnostics),
+            ..
+        }) => diagnostics.first(),
+        _ => None,
+    };
+    if let Some(diagnostic) = diagnostic {
+        let covered = helix_lsp::util::lsp_range_to_range(doc_text, diagnostic.range, offset)
+            .map(|range| doc_text.slice(range.from()..range.to()).to_string())
+            .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|text| !text.is_empty() && text.chars().count() <= 40);
+        let message = diagnostic
+            .message
+            .trim()
+            .lines()
+            .next()
+            .unwrap_or("")
+            .to_string();
+        let severity = match diagnostic.severity {
+            Some(lsp::DiagnosticSeverity::ERROR) => Severity::Error,
+            Some(lsp::DiagnosticSeverity::WARNING) => Severity::Warning,
+            Some(lsp::DiagnosticSeverity::HINT) => Severity::Hint,
+            _ => Severity::Info,
+        };
+        let (title, detail) = match covered {
+            Some(covered) => (covered, Some(message)),
+            None => (message, None),
+        };
+        return crate::picker_view::CodeActionGroup {
+            title,
+            detail,
+            severity: Some(severity),
+            server: server_name.to_string(),
+        };
     }
 
-    parts.push(server_name.to_string());
-    parts.join(" · ")
+    let title = match action {
+        lsp::CodeActionOrCommand::Command(_) => "Command",
+        lsp::CodeActionOrCommand::CodeAction(code_action) => {
+            match code_action
+                .kind
+                .as_ref()
+                .map(|kind| kind.as_str().split('.').next())
+            {
+                Some(Some("quickfix")) => "Quick fix",
+                Some(Some("refactor")) => "Refactor",
+                Some(Some("source")) => "Source",
+                _ => "Other",
+            }
+        }
+    };
+    crate::picker_view::CodeActionGroup {
+        title: title.to_string(),
+        detail: None,
+        severity: None,
+        server: server_name.to_string(),
+    }
 }
 
-pub(super) fn sort_code_actions_like_helix(actions: &mut [lsp::CodeActionOrCommand]) {
+pub(super) fn sort_code_actions_like_helix<T>(
+    actions: &mut [T],
+    action: impl Fn(&T) -> &lsp::CodeActionOrCommand,
+) {
     actions.sort_by(|a, b| {
+        let (a, b) = (action(a), action(b));
         let category = code_action_category(a).cmp(&code_action_category(b));
         if category != std::cmp::Ordering::Equal {
             return category;
@@ -827,36 +864,45 @@ pub(super) fn show_code_actions(
     // Spawn async collection job
     let core_weak = core.downgrade();
     cx.spawn(async move |cx| {
-        let mut items = Vec::new();
+        let mut actions = Vec::new();
 
         while let Some(result) = futures.next().await {
             match result {
-                Ok((mut actions, ls_id, offset, server_name)) => {
-                    // Drop disabled actions
-                    actions.retain(code_action_enabled);
-
-                    // Sort as in Helix: category, then fixes diagnostics, then preferred
-                    sort_code_actions_like_helix(&mut actions);
-
-                    for action in actions.into_iter() {
-                        let label = code_action_label(&action).to_string();
-                        let sublabel = code_action_metadata_label(&action, &server_name);
-
-                        items.push(crate::picker_view::PickerItem {
-                            label: label.into(),
-                            sublabel: Some(sublabel.into()),
-                            data: Arc::new((action, ls_id, offset)),
-                            file_path: None,
-                            vcs_status: None,
-                            columns: None,
-                        });
-                    }
+                Ok((server_actions, ls_id, offset, server_name)) => {
+                    let server_name: Arc<str> = server_name.into();
+                    actions.extend(
+                        server_actions
+                            .into_iter()
+                            .filter(code_action_enabled)
+                            .map(|action| (action, ls_id, offset, server_name.clone())),
+                    );
                 }
                 Err(err) => {
                     warn!(error = %err, "Error collecting code actions from server");
                 }
             }
         }
+
+        // Sort across servers, so every server's quick fixes come before any refactor.
+        sort_code_actions_like_helix(&mut actions, |(action, ..)| action);
+
+        let items = actions
+            .into_iter()
+            .map(|(action, ls_id, offset, server_name)| {
+                let group = code_action_group(&action, &server_name, &doc_text, offset);
+                crate::picker_view::PickerItem {
+                    label: code_action_label(&action).to_string().into(),
+                    sublabel: None,
+                    data: Arc::new((action.clone(), ls_id, offset)),
+                    file_path: None,
+                    vcs_status: None,
+                    columns: Some(crate::picker_view::ColumnData::CodeAction {
+                        group,
+                        preferred: code_action_preferred(&action),
+                    }),
+                }
+            })
+            .collect::<Vec<_>>();
 
         // If none, exit with a notification
         if items.is_empty() {

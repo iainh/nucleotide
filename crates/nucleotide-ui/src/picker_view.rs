@@ -24,6 +24,8 @@ use std::{collections::HashMap, ops::Range, path::PathBuf, sync::Arc};
 
 pub(crate) const PICKER_CONTEXT: &str = "Picker";
 pub const PICKER_PREVIEW_MAX_BYTES: usize = 10 * 1024;
+const CODE_ACTION_ROW_HEIGHT: Pixels = px(28.0);
+const CODE_ACTION_HEADER_HEIGHT: Pixels = px(30.0);
 
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([
@@ -70,6 +72,32 @@ pub enum ColumnData {
     },
     /// Command palette row: the item label is the command name, matched alone.
     Command { bindings: String, doc: String },
+    /// Code action row, listed under a header for its group.
+    CodeAction {
+        group: CodeActionGroup,
+        preferred: bool,
+    },
+}
+
+/// The header code actions are listed under: the problem they fix, or their kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeActionGroup {
+    /// The text a diagnostic covers, such as a misspelled word, or a kind such as "Refactor".
+    pub title: String,
+    /// The diagnostic's message, when the group is a diagnostic.
+    pub detail: Option<String>,
+    pub severity: Option<helix_core::diagnostic::Severity>,
+    /// The language server that offered the actions.
+    pub server: String,
+}
+
+impl std::hash::Hash for CodeActionGroup {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.title.hash(state);
+        self.detail.hash(state);
+        self.severity.map(|severity| severity as u8).hash(state);
+        self.server.hash(state);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -182,10 +210,19 @@ fn diagnostic_message_summary(message: &str) -> &str {
     message.trim().lines().next().unwrap_or("")
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum DiagnosticDisplayRow {
-    FileHeader { path: String },
-    Diagnostic { filtered_index: usize },
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum GroupedRow {
+    FileHeader {
+        path: String,
+    },
+    /// `show_server` is false when the previous header names the same server.
+    CodeActionHeader {
+        group: CodeActionGroup,
+        show_server: bool,
+    },
+    Item {
+        filtered_index: usize,
+    },
 }
 
 pub struct PickerView {
@@ -197,8 +234,8 @@ pub struct PickerView {
     selected_index: usize,
     title: Option<SharedString>,
     diagnostic_filter: Option<helix_core::diagnostic::Severity>,
-    diagnostic_display_rows: Vec<DiagnosticDisplayRow>,
-    diagnostic_list_state: ListState,
+    grouped_rows: Vec<GroupedRow>,
+    grouped_list_state: ListState,
 
     // Fuzzy matcher
     matcher: Option<Nucleo<PickerItem>>,
@@ -372,8 +409,8 @@ impl PickerView {
             selected_index: 0,
             title: None,
             diagnostic_filter: None,
-            diagnostic_display_rows: Vec::new(),
-            diagnostic_list_state: ListState::new(0, ListAlignment::Top, px(128.0)),
+            grouped_rows: Vec::new(),
+            grouped_list_state: ListState::new(0, ListAlignment::Top, px(128.0)),
             matcher: None,
             focus_handle,
             list_scroll_handle: UniformListScrollHandle::new(),
@@ -417,8 +454,8 @@ impl PickerView {
             selected_index: 0,
             title: None,
             diagnostic_filter: None,
-            diagnostic_display_rows: Vec::new(),
-            diagnostic_list_state: ListState::new(0, ListAlignment::Top, px(128.0)),
+            grouped_rows: Vec::new(),
+            grouped_list_state: ListState::new(0, ListAlignment::Top, px(128.0)),
             matcher: None,
             focus_handle,
             list_scroll_handle: UniformListScrollHandle::new(),
@@ -532,7 +569,10 @@ impl PickerView {
         self.preview_task = None;
         self.preview_loading = false;
         // VCS status will be fetched from global service as needed
-        self.rebuild_diagnostic_display_rows();
+        if self.is_grouped_picker() {
+            self.group_filtered_items();
+        }
+        self.rebuild_grouped_rows();
         self
     }
 
@@ -662,86 +702,97 @@ impl PickerView {
             .filter_map(|(idx, _)| u32::try_from(idx).ok())
             .collect();
 
-        if self.is_diagnostic_picker() {
-            self.group_diagnostics_by_path();
+        if self.is_grouped_picker() {
+            self.group_filtered_items();
         }
-        self.rebuild_diagnostic_display_rows();
+        self.rebuild_grouped_rows();
     }
 
-    fn group_diagnostics_by_path(&mut self) {
-        let mut group_indices = HashMap::<String, usize>::new();
+    /// The header a grouped picker lists the item under.
+    fn group_header(item: &PickerItem) -> Option<GroupedRow> {
+        match item.columns.as_ref()? {
+            ColumnData::Diagnostic { path, .. } => {
+                Some(GroupedRow::FileHeader { path: path.clone() })
+            }
+            ColumnData::CodeAction { group, .. } => Some(GroupedRow::CodeActionHeader {
+                group: group.clone(),
+                show_server: true,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Lists items under group headers, each group where its first item ranks.
+    fn group_filtered_items(&mut self) {
+        let mut group_indices = HashMap::<GroupedRow, usize>::new();
         let mut groups = Vec::<Vec<u32>>::new();
 
         for index in self.filtered_indices.iter().copied() {
-            let Some(ColumnData::Diagnostic { path, .. }) = self
-                .items
-                .get(index as usize)
-                .and_then(|item| item.columns.as_ref())
-            else {
+            let Some(header) = self.items.get(index as usize).and_then(Self::group_header) else {
                 continue;
             };
-            let group_index = match group_indices.entry(path.clone()) {
-                std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    let group_index = groups.len();
-                    entry.insert(group_index);
-                    groups.push(Vec::new());
-                    group_index
-                }
-            };
+            let group_index = *group_indices.entry(header).or_insert_with(|| {
+                groups.push(Vec::new());
+                groups.len() - 1
+            });
             groups[group_index].push(index);
         }
 
         self.filtered_indices = groups.into_iter().flatten().collect();
     }
 
-    fn rebuild_diagnostic_display_rows(&mut self) {
-        self.diagnostic_display_rows.clear();
-        if !self.is_diagnostic_picker() {
-            self.diagnostic_list_state.reset(0);
+    fn rebuild_grouped_rows(&mut self) {
+        self.grouped_rows.clear();
+        if !self.is_grouped_picker() {
+            self.grouped_list_state.reset(0);
             return;
         }
 
-        let mut previous_path: Option<&str> = None;
+        let mut previous_header: Option<GroupedRow> = None;
+        let mut previous_server: Option<String> = None;
         for (filtered_index, item_index) in self.filtered_indices.iter().copied().enumerate() {
-            let Some(ColumnData::Diagnostic { path, .. }) = self
+            let Some(header) = self
                 .items
                 .get(item_index as usize)
-                .and_then(|item| item.columns.as_ref())
+                .and_then(Self::group_header)
             else {
                 continue;
             };
 
-            if previous_path != Some(path.as_str()) {
-                self.diagnostic_display_rows
-                    .push(DiagnosticDisplayRow::FileHeader { path: path.clone() });
-                previous_path = Some(path);
+            if previous_header.as_ref() != Some(&header) {
+                previous_header = Some(header.clone());
+                let header = match header {
+                    GroupedRow::CodeActionHeader { group, .. } => {
+                        let show_server = previous_server.as_ref() != Some(&group.server);
+                        previous_server = Some(group.server.clone());
+                        GroupedRow::CodeActionHeader { group, show_server }
+                    }
+                    header => header,
+                };
+                self.grouped_rows.push(header);
             }
-            self.diagnostic_display_rows
-                .push(DiagnosticDisplayRow::Diagnostic { filtered_index });
+            self.grouped_rows.push(GroupedRow::Item { filtered_index });
         }
-        self.diagnostic_list_state
-            .reset(self.diagnostic_display_rows.len());
+        self.grouped_list_state.reset(self.grouped_rows.len());
     }
 
-    fn selected_diagnostic_display_index(&self) -> Option<usize> {
-        self.diagnostic_display_rows
+    fn selected_grouped_row_index(&self) -> Option<usize> {
+        self.grouped_rows
             .iter()
-            .position(|row| matches!(row, DiagnosticDisplayRow::Diagnostic { filtered_index } if *filtered_index == self.selected_index))
+            .position(|row| matches!(row, GroupedRow::Item { filtered_index } if *filtered_index == self.selected_index))
     }
 
     fn scroll_to_selected_item(&self) {
-        if self.is_diagnostic_picker() {
-            if let Some(display_index) = self.selected_diagnostic_display_index() {
+        if self.is_grouped_picker() {
+            if let Some(display_index) = self.selected_grouped_row_index() {
                 if self
-                    .diagnostic_list_state
+                    .grouped_list_state
                     .bounds_for_item(display_index)
                     .is_some()
                 {
-                    self.diagnostic_list_state
-                        .scroll_to_reveal_item(display_index);
+                    self.grouped_list_state.scroll_to_reveal_item(display_index);
                 } else {
-                    self.diagnostic_list_state.scroll_to(ListOffset {
+                    self.grouped_list_state.scroll_to(ListOffset {
                         item_ix: display_index,
                         offset_in_item: px(0.0),
                     });
@@ -754,8 +805,8 @@ impl PickerView {
     }
 
     fn scroll_to_first_item(&self) {
-        if self.is_diagnostic_picker() {
-            self.diagnostic_list_state.scroll_to(ListOffset {
+        if self.is_grouped_picker() {
+            self.grouped_list_state.scroll_to(ListOffset {
                 item_ix: 0,
                 offset_in_item: px(0.0),
             });
@@ -818,6 +869,16 @@ impl PickerView {
                     }
                 }
                 ColumnData::Command { .. } => {}
+                ColumnData::CodeAction { group, .. } => {
+                    text.push(' ');
+                    text.push_str(&group.title);
+                    if let Some(detail) = &group.detail {
+                        text.push(' ');
+                        text.push_str(detail);
+                    }
+                    text.push(' ');
+                    text.push_str(&group.server);
+                }
             }
         }
 
@@ -850,6 +911,21 @@ impl PickerView {
             helix_core::diagnostic::DiagnosticTag::Unnecessary => "Unnecessary",
             helix_core::diagnostic::DiagnosticTag::Deprecated => "Deprecated",
         }
+    }
+
+    /// Whether the picker lists its items under group headers.
+    fn is_grouped_picker(&self) -> bool {
+        !self.items.is_empty()
+            && self
+                .items
+                .iter()
+                .all(|item| Self::group_header(item).is_some())
+    }
+
+    fn is_code_action_picker(&self) -> bool {
+        self.items
+            .first()
+            .is_some_and(|item| matches!(item.columns, Some(ColumnData::CodeAction { .. })))
     }
 
     fn is_diagnostic_picker(&self) -> bool {
@@ -962,6 +1038,7 @@ impl PickerView {
     fn row_height_for_item(item: &PickerItem) -> Pixels {
         match &item.columns {
             Some(ColumnData::Diagnostic { .. }) => px(52.0),
+            Some(ColumnData::CodeAction { .. }) => CODE_ACTION_ROW_HEIGHT,
             _ => px(32.0),
         }
     }
@@ -1072,19 +1149,26 @@ impl PickerView {
         // Calculate fixed dimensions to prevent size changes
         let total_width = if self.is_diagnostic_picker() {
             px(900.0)
+        } else if self.is_code_action_picker() {
+            px(600.0)
         } else {
             px(800.0)
         }
         .min((window_size.width - px(32.0)).max(px(0.0)));
 
         // Calculate height based on items with max 60% of window
-        let items_height = if self.is_diagnostic_picker() {
-            self.diagnostic_display_rows
+        let items_height = if self.is_grouped_picker() {
+            self.grouped_rows
                 .iter()
                 .take(24)
                 .map(|row| match row {
-                    DiagnosticDisplayRow::FileHeader { .. } => px(28.0),
-                    DiagnosticDisplayRow::Diagnostic { .. } => px(52.0),
+                    GroupedRow::FileHeader { .. } => px(28.0),
+                    GroupedRow::CodeActionHeader { .. } => CODE_ACTION_HEADER_HEIGHT,
+                    GroupedRow::Item { filtered_index } => self
+                        .filtered_indices
+                        .get(*filtered_index)
+                        .and_then(|index| self.items.get(*index as usize))
+                        .map_or(px(32.0), Self::row_height_for_item),
                 })
                 .fold(px(0.0), |height, row_height| height + row_height)
         } else {
@@ -1477,6 +1561,137 @@ impl PickerView {
             .into_any_element()
     }
 
+    fn render_code_action_header(
+        &self,
+        group: &CodeActionGroup,
+        show_server: bool,
+        divider: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let tokens = cx.global::<crate::Theme>().tokens;
+        let muted = self.style.modal_style.prompt_text;
+        div()
+            .debug_selector(|| "code-action-group-header".into())
+            .h(CODE_ACTION_HEADER_HEIGHT)
+            .when(divider, |this| {
+                this.border_t_1()
+                    .border_color(self.style.modal_style.border)
+            })
+            .w_full()
+            .px(tokens.sizes.space_3)
+            .pt(tokens.sizes.space_1)
+            .flex()
+            .items_center()
+            .gap(tokens.sizes.space_2)
+            .flex_shrink_0()
+            .font_family(Self::ui_font_family(cx))
+            .text_size(tokens.sizes.text_xs)
+            .text_color(muted)
+            .when_some(group.severity, |this, severity| {
+                this.child(
+                    div()
+                        .size(px(6.0))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .bg(Self::diagnostic_severity_color(&tokens, severity)),
+                )
+            })
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(self.style.modal_style.text)
+                    // A diagnostic's covered text comes from the document.
+                    .when(group.detail.is_some(), |this| {
+                        this.font_family(
+                            cx.global::<nucleotide_types::FontSettings>()
+                                .fixed_font
+                                .family
+                                .clone(),
+                        )
+                    })
+                    .child(group.title.clone()),
+            )
+            .when_some(group.detail.clone(), |this, detail| {
+                this.child(div().flex_1().min_w(px(0.0)).truncate().child(detail))
+            })
+            .when(group.detail.is_none(), |this| this.child(div().flex_1()))
+            .when(show_server, |this| {
+                this.child(div().flex_shrink_0().child(group.server.clone()))
+            })
+            .into_any_element()
+    }
+
+    fn render_code_action_item(
+        &self,
+        item: &PickerItem,
+        filtered_index: usize,
+        is_selected: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let Some(ColumnData::CodeAction { preferred, .. }) = item.columns.as_ref() else {
+            return div().into_any_element();
+        };
+        let preferred = *preferred;
+        let tokens = cx.global::<crate::Theme>().tokens;
+        let text_color = if is_selected {
+            self.style.modal_style.selected_text
+        } else {
+            self.style.modal_style.text
+        };
+
+        div()
+            .id(("code-action-item", filtered_index))
+            .debug_selector(move || format!("code-action-row-{filtered_index}"))
+            .h(CODE_ACTION_ROW_HEIGHT)
+            .w_full()
+            .pl(tokens.sizes.space_6)
+            .pr(tokens.sizes.space_3)
+            .flex()
+            .items_center()
+            .gap(tokens.sizes.space_2)
+            .cursor_pointer()
+            .font_family(Self::ui_font_family(cx))
+            .text_size(tokens.sizes.text_sm)
+            .text_color(text_color)
+            .when(is_selected, |this| {
+                this.bg(self.style.modal_style.selected_background)
+            })
+            .when(!is_selected, |this| {
+                let hover_bg = tokens.chrome.surface_hover;
+                this.hover(move |style| style.bg(hover_bg))
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |picker, _event, _window, cx| {
+                    picker.selected_index = filtered_index;
+                    picker.confirm_selection(cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .truncate()
+                    .child(item.label.clone()),
+            )
+            .when(preferred, |this| {
+                this.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(tokens.sizes.text_xs)
+                        .text_color(if is_selected {
+                            text_color
+                        } else {
+                            self.style.modal_style.prompt_text
+                        })
+                        .child("preferred"),
+                )
+            })
+            .into_any_element()
+    }
+
     fn render_diagnostic_item(
         &self,
         item: &PickerItem,
@@ -1656,6 +1871,8 @@ impl PickerView {
         let show_preview = dimensions.show_preview;
         let truncate_row_text = Self::should_truncate_row_text(show_preview);
         let is_diagnostic_picker = self.is_diagnostic_picker();
+        let is_grouped_picker = self.is_grouped_picker();
+        let is_code_action_picker = self.is_code_action_picker();
         let ui_theme = cx.global::<crate::Theme>().clone();
 
         div()
@@ -1877,18 +2094,18 @@ impl PickerView {
                                 )
                             })
                             .when(
-                                is_diagnostic_picker && !self.filtered_indices.is_empty(),
+                                is_grouped_picker && !self.filtered_indices.is_empty(),
                                 |this| {
                                     this.child(
                                         list(
-                                            self.diagnostic_list_state.clone(),
+                                            self.grouped_list_state.clone(),
                                             cx.processor(
                                                 move |picker,
                                                       display_index: usize,
                                                       _window,
                                                       cx| {
                                                     let Some(display_row) = picker
-                                                        .diagnostic_display_rows
+                                                        .grouped_rows
                                                         .get(display_index)
                                                         .cloned()
                                                     else {
@@ -1896,11 +2113,20 @@ impl PickerView {
                                                     };
 
                                                     match display_row {
-                                                        DiagnosticDisplayRow::FileHeader {
+                                                        GroupedRow::FileHeader {
                                                             path,
                                                         } => picker
                                                             .render_diagnostic_file_header(path, cx),
-                                                        DiagnosticDisplayRow::Diagnostic {
+                                                        GroupedRow::CodeActionHeader {
+                                                            group,
+                                                            show_server,
+                                                        } => picker.render_code_action_header(
+                                                            &group,
+                                                            show_server,
+                                                            display_index > 0,
+                                                            cx,
+                                                        ),
+                                                        GroupedRow::Item {
                                                             filtered_index,
                                                         } => {
                                                             let Some(item_index) = picker
@@ -1915,13 +2141,27 @@ impl PickerView {
                                                             else {
                                                                 return div().into_any_element();
                                                             };
-                                                            picker.render_diagnostic_item(
-                                                                item,
-                                                                filtered_index,
+                                                            let is_selected =
                                                                 filtered_index
-                                                                    == picker.selected_index,
-                                                                cx,
-                                                            )
+                                                                    == picker.selected_index;
+                                                            if matches!(
+                                                                item.columns,
+                                                                Some(ColumnData::CodeAction { .. })
+                                                            ) {
+                                                                picker.render_code_action_item(
+                                                                    item,
+                                                                    filtered_index,
+                                                                    is_selected,
+                                                                    cx,
+                                                                )
+                                                            } else {
+                                                                picker.render_diagnostic_item(
+                                                                    item,
+                                                                    filtered_index,
+                                                                    is_selected,
+                                                                    cx,
+                                                                )
+                                                            }
                                                         }
                                                     }
                                                 },
@@ -1933,7 +2173,7 @@ impl PickerView {
                                 },
                             )
                             .when(
-                                !is_diagnostic_picker && !self.filtered_indices.is_empty(),
+                                !is_grouped_picker && !self.filtered_indices.is_empty(),
                                 |this| {
                                 this.child(
                                     uniform_list(
@@ -2086,6 +2326,13 @@ impl PickerView {
                                                                                 .child(doc.clone()),
                                                                         )
                                                                         .into_any_element(),
+                                                                    Some(ColumnData::CodeAction { .. }) => picker
+                                                                        .render_code_action_item(
+                                                                            item,
+                                                                            visible_idx,
+                                                                            is_selected,
+                                                                            cx,
+                                                                        ),
                                                                     Some(ColumnData::Diagnostic { .. }) => picker
                                                                         .render_diagnostic_item(
                                                                             item,
@@ -2297,7 +2544,7 @@ impl PickerView {
                     .border_color(self.style.modal_style.border)
                     .text_size(ui_theme.tokens.sizes.text_sm)
                     .text_color(self.style.modal_style.prompt_text)
-                    .children([("↑ ↓", "Navigate"), ("Enter", "Open"), ("Esc", "Close")].map(|(key, label)| {
+                    .children([("↑ ↓", "Navigate"), ("Enter", if is_code_action_picker { "Apply" } else { "Open" }), ("Esc", "Close")].map(|(key, label)| {
                         div()
                             .flex()
                             .gap(ui_theme.tokens.sizes.space_2)
@@ -2463,28 +2710,83 @@ mod tests {
             ];
             picker.filtered_indices = vec![0, 1, 2];
 
-            picker.group_diagnostics_by_path();
-            picker.rebuild_diagnostic_display_rows();
+            picker.group_filtered_items();
+            picker.rebuild_grouped_rows();
 
             assert_eq!(picker.filtered_indices, vec![0, 2, 1]);
             assert_eq!(
-                picker.diagnostic_display_rows,
+                picker.grouped_rows,
                 vec![
-                    DiagnosticDisplayRow::FileHeader {
+                    GroupedRow::FileHeader {
                         path: "src/main.rs".into()
                     },
-                    DiagnosticDisplayRow::Diagnostic { filtered_index: 0 },
-                    DiagnosticDisplayRow::Diagnostic { filtered_index: 1 },
-                    DiagnosticDisplayRow::FileHeader {
+                    GroupedRow::Item { filtered_index: 0 },
+                    GroupedRow::Item { filtered_index: 1 },
+                    GroupedRow::FileHeader {
                         path: "src/lib.rs".into()
                     },
-                    DiagnosticDisplayRow::Diagnostic { filtered_index: 2 },
+                    GroupedRow::Item { filtered_index: 2 },
                 ]
             );
             picker.selected_index = 2;
-            assert_eq!(picker.selected_diagnostic_display_index(), Some(4));
+            assert_eq!(picker.selected_grouped_row_index(), Some(4));
             picker.scroll_to_selected_item();
-            assert_eq!(picker.diagnostic_list_state.logical_scroll_top().item_ix, 4);
+            assert_eq!(picker.grouped_list_state.logical_scroll_top().item_ix, 4);
+        });
+    }
+
+    #[gpui::test]
+    fn code_actions_are_listed_under_their_group_in_rank_order(cx: &mut TestAppContext) {
+        fn group(title: &str, server: &str) -> CodeActionGroup {
+            CodeActionGroup {
+                title: title.into(),
+                detail: None,
+                severity: None,
+                server: server.into(),
+            }
+        }
+        fn action(label: &str, group: CodeActionGroup) -> PickerItem {
+            PickerItem {
+                label: label.to_string().into(),
+                sublabel: None,
+                data: Arc::new(()),
+                file_path: None,
+                vcs_status: None,
+                columns: Some(ColumnData::CodeAction {
+                    group,
+                    preferred: false,
+                }),
+            }
+        }
+
+        let picker = cx.new(PickerView::new);
+        picker.update(cx, |picker, cx| {
+            let alot = group("alot", "collins-lsp");
+            let refactor = group("Refactor", "rust-analyzer");
+            picker.items = vec![
+                action("Change to “alto”", alot.clone()),
+                action("Extract into variable", refactor.clone()),
+                action("Change to “allot”", alot.clone()),
+            ];
+            picker.filter_items(cx);
+
+            assert_eq!(picker.filtered_indices, vec![0, 2, 1]);
+            assert_eq!(
+                picker.grouped_rows,
+                vec![
+                    GroupedRow::CodeActionHeader {
+                        group: alot,
+                        show_server: true,
+                    },
+                    GroupedRow::Item { filtered_index: 0 },
+                    GroupedRow::Item { filtered_index: 1 },
+                    GroupedRow::CodeActionHeader {
+                        group: refactor,
+                        show_server: true,
+                    },
+                    GroupedRow::Item { filtered_index: 2 },
+                ]
+            );
         });
     }
 
