@@ -10,8 +10,9 @@ use std::{
 use anyhow::{Context, Result};
 use gpui::{
     AtlasTextureId, DevicePixels, GpuSpecs, MonochromeSprite, PaintSurface, PaintedPath, PathCurve,
-    PathPaint, PathTile, PlatformAtlas, PolychromeSprite, PrimitiveBatch, Quad, Scene, Shadow,
-    Size, SubpixelSprite, Underline, WindowBackgroundAppearance, quad_depth, quad_depth_scale,
+    PathPaint, PathTile, PlatformAtlas, PolychromeSprite, PrimitiveBatch, Quad, RoundedClip,
+    ScaledPixels, Scene, Shadow, Size, SubpixelSprite, Underline, WindowBackgroundAppearance,
+    quad_depth, quad_depth_scale,
 };
 use gpui_util::ResultExt;
 #[cfg(any(test, feature = "headless-renderer"))]
@@ -151,6 +152,7 @@ struct DirectXRenderPipelines {
     path_tile_pipeline: PipelineState<PathTile>,
     path_curves: StructuredBuffer<PathCurve>,
     path_paints: StructuredBuffer<PathPaint>,
+    rounded_clips: StructuredBuffer<RoundedClip<ScaledPixels>>,
     underline_pipeline: PipelineState<Underline>,
     mono_sprites: PipelineState<MonochromeSprite>,
     subpixel_sprites: PipelineState<SubpixelSprite>,
@@ -737,6 +739,29 @@ impl D3D11Renderer {
     fn upload_scene_buffers(&mut self, scene: &Scene) -> Result<()> {
         let devices = self.devices.as_ref().context("devices missing")?;
 
+        // Every pipeline reads the frame's rounded clips from `t4`. Nothing
+        // else binds that slot, so binding it once per frame is enough.
+        let default_clip = [RoundedClip::default()];
+        let rounded_clips = if scene.rounded_clips.is_empty() {
+            &default_clip[..]
+        } else {
+            &scene.rounded_clips[..]
+        };
+        self.pipelines.rounded_clips.write(
+            &devices.device,
+            &devices.device_context,
+            rounded_clips,
+        )?;
+        let rounded_clips_view = [self.pipelines.rounded_clips.view.clone()];
+        unsafe {
+            devices
+                .device_context
+                .VSSetShaderResources(4, Some(&rounded_clips_view));
+            devices
+                .device_context
+                .PSSetShaderResources(4, Some(&rounded_clips_view));
+        }
+
         if !scene.shadows.is_empty() {
             self.pipelines.shadow_pipeline.update_buffer(
                 &devices.device,
@@ -1109,6 +1134,7 @@ impl DirectXRenderPipelines {
         )?;
         let path_curves = StructuredBuffer::new(device, "path_curves", 256)?;
         let path_paints = StructuredBuffer::new(device, "path_paints", 64)?;
+        let rounded_clips = StructuredBuffer::new(device, "rounded_clips", 16)?;
         let underline_pipeline = PipelineState::new(
             device,
             "underline_pipeline",
@@ -1146,6 +1172,7 @@ impl DirectXRenderPipelines {
             path_tile_pipeline,
             path_curves,
             path_paints,
+            rounded_clips,
             underline_pipeline,
             mono_sprites,
             subpixel_sprites,

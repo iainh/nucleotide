@@ -2,8 +2,8 @@ use crate::metal_atlas::MetalAtlas;
 use anyhow::{Context as _, Result};
 use block2::RcBlock;
 use gpui::{
-    AtlasTextureId, Bounds, ContentMask, DevicePixels, PaintSurface, PaintedPath, PrimitiveBatch,
-    ScaledPixels, Scene, Size, quad_depth, quad_depth_scale, size,
+    AtlasTextureId, Bounds, DevicePixels, GpuContentMask, PaintSurface, PaintedPath,
+    PrimitiveBatch, RoundedClip, ScaledPixels, Scene, Size, quad_depth, quad_depth_scale, size,
 };
 #[cfg(any(test, feature = "headless-renderer"))]
 use image::RgbaImage;
@@ -44,6 +44,11 @@ const SHADERS_METALLIB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shader
 const SHADERS_SOURCE_FILE: &str = include_str!(concat!(env!("OUT_DIR"), "/stitched_shaders.metal"));
 /// Metal requires the offset a buffer is bound at to be 256-byte aligned.
 const INSTANCE_BUFFER_ALIGNMENT: usize = 256;
+
+// Names the clip geometry for cbindgen, which only generates the generic
+// structs that exported types use. Clips aren't a field of any primitive.
+#[allow(non_camel_case_types, unused)]
+pub(crate) type RoundedClip_ScaledPixels = RoundedClip<ScaledPixels>;
 const MAX_INSTANCE_BUFFER_SIZE: usize = 256 * 1024 * 1024;
 
 pub type Context = Arc<Mutex<InstanceBufferPool>>;
@@ -740,6 +745,12 @@ impl MetalRenderer {
                 mem::size_of_val(&depth_scale),
                 GlobalInputIndex::DepthScale as usize,
             );
+            // Every fragment shader that clips reads the frame's rounded clips here.
+            command_encoder.setFragmentBuffer_offset_atIndex(
+                Some(&instance_bindings.rounded_clips.buffer),
+                instance_bindings.rounded_clips.offset,
+                GlobalInputIndex::RoundedClips as usize,
+            );
         }
 
         self.draw_opaque_quads(scene.quads.len(), instance_bindings, &command_encoder);
@@ -1198,6 +1209,12 @@ impl MetalRenderer {
                 instance_bindings.surfaces.offset,
                 SurfaceInputIndex::Surfaces as usize,
             );
+            // The fragment shader reads the surface's content mask.
+            command_encoder.setFragmentBuffer_offset_atIndex(
+                Some(&instance_bindings.surfaces.buffer),
+                instance_bindings.surfaces.offset,
+                SurfaceInputIndex::Surfaces as usize,
+            );
         }
 
         for (index, surface) in surfaces.iter().enumerate() {
@@ -1419,6 +1436,7 @@ struct InstanceBindings {
     polychrome_sprites: InstanceBinding,
     surfaces: InstanceBinding,
     native_views: InstanceBinding,
+    rounded_clips: InstanceBinding,
 }
 
 fn write_instances(scene: &Scene, writer: &mut InstanceBufferWriter) -> Result<InstanceBindings> {
@@ -1447,6 +1465,12 @@ fn write_instances(scene: &Scene, writer: &mut InstanceBufferWriter) -> Result<I
                 content_mask: native_view.content_mask,
             }
         }))?,
+        // Bound for every draw, so there is always at least one.
+        rounded_clips: if scene.rounded_clips.is_empty() {
+            writer.write(&[RoundedClip::<ScaledPixels>::default()])?
+        } else {
+            writer.write(&scene.rounded_clips)?
+        },
     })
 }
 
@@ -1593,6 +1617,8 @@ impl InstanceBufferWriter {
 enum GlobalInputIndex {
     ViewportSize = 0,
     DepthScale = 1,
+    /// A fragment slot, past every primitive's own slots.
+    RoundedClips = 6,
 }
 
 #[repr(C)]
@@ -1637,7 +1663,7 @@ enum PathTileInputIndex {
 #[repr(C)]
 pub struct SurfaceBounds {
     pub bounds: Bounds<ScaledPixels>,
-    pub content_mask: ContentMask<ScaledPixels>,
+    pub content_mask: GpuContentMask<ScaledPixels>,
 }
 
 #[cfg(any(test, feature = "headless-renderer"))]
@@ -1776,7 +1802,7 @@ mod tests {
         let mut scene = Scene::default();
         scene.insert_primitive(gpui::Quad {
             bounds,
-            content_mask: ContentMask { bounds },
+            content_mask: GpuContentMask::new(bounds),
             background: gpui::red().into(),
             ..Default::default()
         });
@@ -1851,7 +1877,7 @@ mod tests {
         scene.insert_primitive(PaintSurface {
             order: 0,
             bounds,
-            content_mask: ContentMask { bounds },
+            content_mask: GpuContentMask::new(bounds),
             image_buffer: image_buffer.clone(),
         });
         drop(image_buffer);

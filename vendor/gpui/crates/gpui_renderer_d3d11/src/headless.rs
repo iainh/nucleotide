@@ -316,7 +316,7 @@ mod tests {
 
     #[cfg(feature = "bench-support")]
     fn solid_quad(x: f32, y: f32, width: f32, height: f32, color: gpui::Hsla) -> gpui::Quad {
-        use gpui::{BorderStyle, Bounds, ContentMask, Corners, Edges, Point, Quad};
+        use gpui::{BorderStyle, Bounds, Corners, Edges, GpuContentMask, Point, Quad};
 
         let bounds = Bounds {
             origin: Point {
@@ -332,11 +332,12 @@ mod tests {
             order: 0,
             border_style: BorderStyle::Solid,
             bounds,
-            content_mask: ContentMask { bounds },
+            content_mask: GpuContentMask::new(bounds),
             background: color.into(),
             border_color: color,
             corner_radii: Corners::default(),
             border_widths: Edges::default(),
+            pad: [0; 2],
         }
     }
 

@@ -84,7 +84,8 @@ struct GlobalParams {
     depth_scale: f32,
     quad_count: u32,
     premultiplied_alpha: u32,
-    pad: u32,
+    // Where this frame's rounded clips start, for transports that index one shared array.
+    rounded_clip_base: u32,
 }
 
 struct GammaParams {
@@ -115,6 +116,19 @@ struct Corners {
     top_right: f32,
     bottom_right: f32,
     bottom_left: f32,
+}
+
+// A rectangle intersected with the rounded clips at
+// `[clip_start, clip_start + clip_count)`, which `load_rounded_clip` reads.
+struct GpuContentMask {
+    bounds: Bounds,
+    clip_start: u32,
+    clip_count: u32,
+}
+
+struct RoundedClip {
+    bounds: Bounds,
+    corner_radii: Corners,
 }
 
 struct Edges {
@@ -383,6 +397,26 @@ fn quad_sdf_impl(corner_center_to_point: vec2<f32>, corner_radius: f32) -> f32 {
     }
 }
 
+// Coverage of the pixel at `position` by the intersection of a mask's rounded clips.
+//
+// Signed distances are intersected before antialiasing, rather than multiplying
+// coverages, so that an ancestor clip repeated in the chain can't darken its edge.
+fn rounded_clip_coverage(position: vec2<f32>, clip_start: u32, clip_count: u32) -> f32 {
+    if (clip_count == 0u) {
+        return 1.0;
+    }
+    var distance = -1e20;
+    for (var i = 0u; i < clip_count; i++) {
+        let clip = load_rounded_clip(clip_start + i);
+        distance = max(distance, quad_sdf(position, clip.bounds, clip.corner_radii));
+    }
+    return saturate(0.5 - distance);
+}
+
+fn content_mask_coverage(position: vec2<f32>, mask: GpuContentMask) -> f32 {
+    return rounded_clip_coverage(position, mask.clip_start, mask.clip_count);
+}
+
 // Abstract away the final color transformation based on the
 // target alpha compositing mode.
 fn blend_color(color: vec4<f32>, alpha_factor: f32) -> vec4<f32> {
@@ -516,11 +550,12 @@ struct Quad {
     order: u32,
     border_style: u32,
     bounds: Bounds,
-    content_mask: Bounds,
+    content_mask: GpuContentMask,
     background: Background,
     border_color: Hsla,
     corner_radii: Corners,
     border_widths: Edges,
+    pad: vec2<u32>,
 }
 
 fn has_rounded_corners(corner_radii: Corners) -> bool {
@@ -548,9 +583,11 @@ fn quad_depth(quad_id: u32) -> f32 {
 }
 
 // Opaque rectangles are drawn by the opaque pass instead of the quad pass.
+// A rounded clip leaves the corners of the rectangle uncovered, so it can't be one.
 fn is_opaque_rectangle(quad: Quad) -> bool {
     return quad.background.tag == 0u
         && quad.background.solid.a >= 1.0
+        && quad.content_mask.clip_count == 0u
         && !has_rounded_corners(quad.corner_radii)
         && !has_border(quad.border_widths);
 }
@@ -576,12 +613,13 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
     }
 
     let unit_vertex = vec2<f32>(f32(vertex_id & 1u), 0.5 * f32(vertex_id & 2u));
-    let clipped = clip_to_mask(unit_vertex, quad.bounds, quad.content_mask);
+    let clipped = clip_to_mask(unit_vertex, quad.bounds, quad.content_mask.bounds);
     out.position = to_device_position_impl(clipped.position);
     out.position.z = quad_depth(instance_id);
 
     out.border_color = hsla_to_rgba(quad.border_color);
-    let simple = !is_shaped(quad) && quad.background.tag == 0u;
+    let simple = !is_shaped(quad) && quad.background.tag == 0u
+        && quad.content_mask.clip_count == 0u;
     out.quad_id = instance_id | select(0u, SIMPLE_PRIMITIVE_FLAG, simple);
     let background = prepare_background(quad.background);
     out.background_color0 = background.color0;
@@ -597,6 +635,7 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
     }
 
     let quad = load_quad(input.quad_id);
+    let clip_alpha = content_mask_coverage(input.position.xy, quad.content_mask);
     let prepared = PreparedBackground(input.background_color0, input.background_color1,
         input.background_tag);
     let background = background_color(prepared, quad.background, quad.bounds, input.position.xy);
@@ -665,7 +704,7 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
     // However, that might negatively impact performance in the case of
     // reasonable sizes for rounded corners.
     if (is_within_inner_straight_border && !is_near_rounded_corner) {
-        return blend_color(background, 1.0);
+        return blend_color(background, clip_alpha);
     }
 
     // Signed distance of the point to the outside edge of the quad's border. It
@@ -901,7 +940,7 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
         color = over(background, border_color);
     }
 
-    return blend_color(color, saturate(antialias_threshold - outer_sdf));
+    return blend_color(color, saturate(antialias_threshold - outer_sdf) * clip_alpha);
 }
 
 // Returns the dash velocity of a corner given the dash velocity of the two
@@ -976,7 +1015,7 @@ fn vs_opaque_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
     }
 
     let unit_vertex = vec2<f32>(f32(vertex_id & 1u), 0.5 * f32(vertex_id & 2u));
-    let clipped = clip_to_mask(unit_vertex, quad.bounds, quad.content_mask);
+    let clipped = clip_to_mask(unit_vertex, quad.bounds, quad.content_mask.bounds);
     out.position = to_device_position_impl(clipped.position);
     out.position.z = quad_depth(quad_id);
     out.color = blend_color(hsla_to_rgba(quad.background.solid), 1.0);
@@ -997,7 +1036,7 @@ struct Shadow {
     // that an inset shadow is clipped to.
     bounds: Bounds,
     corner_radii: Corners,
-    content_mask: Bounds,
+    content_mask: GpuContentMask,
     color: Hsla,
     // The shape that is blurred: the silhouette of a drop shadow, or the hole of an
     // inset shadow.
@@ -1088,7 +1127,7 @@ fn vs_shadow(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) ins
     var shadow = load_shadow(instance_id);
 
     var out = ShadowVarying();
-    let clipped = clip_to_mask(unit_vertex, shadow.bounds, shadow.content_mask);
+    let clipped = clip_to_mask(unit_vertex, shadow.bounds, shadow.content_mask.bounds);
     out.position = to_device_position_impl(clipped.position);
     out.color = hsla_to_rgba(shadow.color);
     out.shadow_id = instance_id;
@@ -1124,6 +1163,7 @@ fn fs_shadow(input: ShadowVarying) -> @location(0) vec4<f32> {
         alpha *= saturate(0.5 - element_distance);
     }
 
+    alpha *= content_mask_coverage(input.position.xy, shadow.content_mask);
     return blend_color(input.color, alpha);
 }
 
@@ -1152,7 +1192,7 @@ struct PathCurve {
 
 struct PathPaint {
     bounds: Bounds,
-    content_mask: Bounds,
+    content_mask: GpuContentMask,
     color: Background,
     even_odd: u32,
     pad: u32,
@@ -1166,6 +1206,8 @@ struct PathTileVarying {
     @location(2) @interpolate(flat) background_color1: vec4<f32>,
     @location(3) @interpolate(flat) background_tag: u32,
     @location(4) @interpolate(flat) curve_box: vec4<f32>,
+    // The paint's clip start and count, for pixels that skip loading the paint.
+    @location(5) @interpolate(flat) clip_range: vec2<u32>,
 }
 
 @vertex
@@ -1173,8 +1215,8 @@ fn vs_path_tile(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) 
     let tile = load_path_tile(instance_id);
     let paint = load_path_paint(tile.paint);
 
-    let mask_top_left = paint.content_mask.origin;
-    let mask_bottom_right = paint.content_mask.origin + paint.content_mask.size;
+    let mask_top_left = paint.content_mask.bounds.origin;
+    let mask_bottom_right = paint.content_mask.bounds.origin + paint.content_mask.bounds.size;
     let top_left = clamp(tile.top_left, mask_top_left, mask_bottom_right);
     let bottom_right = clamp(tile.bottom_right, top_left, mask_bottom_right);
     let position = vec2<f32>(
@@ -1186,6 +1228,7 @@ fn vs_path_tile(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) 
     out.position = to_device_position_impl(position);
     out.tile_id = instance_id;
     out.curve_box = vec4<f32>(tile.curves_top_left, tile.curves_bottom_right);
+    out.clip_range = vec2<u32>(paint.content_mask.clip_start, paint.content_mask.clip_count);
     let background = prepare_background(paint.color);
     out.background_color0 = background.color0;
     out.background_color1 = background.color1;
@@ -1260,7 +1303,8 @@ fn fs_path_tile(input: PathTileVarying) -> @location(0) vec4<f32> {
     let center = floor(input.position.xy) + 0.5;
     if (input.background_tag == 0u
         && (any(center < input.curve_box.xy) || any(center > input.curve_box.zw))) {
-        return blend_color(input.background_color0, 1.0);
+        return blend_color(input.background_color0,
+            rounded_clip_coverage(input.position.xy, input.clip_range.x, input.clip_range.y));
     }
     let tile = load_path_tile(input.tile_id);
     let paint = load_path_paint(tile.paint);
@@ -1297,7 +1341,7 @@ fn fs_path_tile(input: PathTileVarying) -> @location(0) vec4<f32> {
     let prepared = PreparedBackground(input.background_color0, input.background_color1,
         input.background_tag);
     let color = background_color(prepared, paint.color, paint.bounds, input.position.xy);
-    return blend_color(color, coverage);
+    return blend_color(color, coverage * content_mask_coverage(input.position.xy, paint.content_mask));
 }
 
 // --- underlines --- //
@@ -1306,7 +1350,7 @@ struct Underline {
     order: u32,
     wave_thickness: f32,
     bounds: Bounds,
-    content_mask: Bounds,
+    content_mask: GpuContentMask,
     color: Hsla,
     thickness: f32,
     wavy: u32,
@@ -1325,10 +1369,11 @@ fn vs_underline(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) 
     let underline = load_underline(instance_id);
 
     var out = UnderlineVarying();
-    let clipped = clip_to_mask(unit_vertex, underline.bounds, underline.content_mask);
+    let clipped = clip_to_mask(unit_vertex, underline.bounds, underline.content_mask.bounds);
     out.position = to_device_position_impl(clipped.position);
     out.color = hsla_to_rgba(underline.color);
-    out.underline_id = instance_id | select(0u, SIMPLE_PRIMITIVE_FLAG, underline.wavy == 0u);
+    out.underline_id = instance_id | select(0u, SIMPLE_PRIMITIVE_FLAG,
+        underline.wavy == 0u && underline.content_mask.clip_count == 0u);
     return out;
 }
 
@@ -1342,6 +1387,10 @@ fn fs_underline(input: UnderlineVarying) -> @location(0) vec4<f32> {
     }
 
     let underline = load_underline(input.underline_id);
+    let clip_alpha = content_mask_coverage(input.position.xy, underline.content_mask);
+    if (underline.wavy == 0u) {
+        return blend_color(input.color, input.color.a * clip_alpha);
+    }
     let half_thickness = underline.thickness * 0.5;
 
     let st = (input.position.xy - underline.bounds.origin) / underline.bounds.size.y - vec2<f32>(0.0, 0.5);
@@ -1355,7 +1404,7 @@ fn fs_underline(input: UnderlineVarying) -> @location(0) vec4<f32> {
     let distance_from_top_border = distance_in_pixels - half_thickness;
     let distance_from_bottom_border = distance_in_pixels + half_thickness;
     let alpha = saturate(0.5 - max(-distance_from_bottom_border, distance_from_top_border));
-    return blend_color(input.color, alpha * input.color.a);
+    return blend_color(input.color, alpha * input.color.a * clip_alpha);
 }
 
 // --- monochrome sprites --- //
@@ -1365,7 +1414,7 @@ struct MonochromeSprite {
     pad: u32,
     tile: AtlasTile,
     bounds: Bounds,
-    content_mask: Bounds,
+    content_mask: GpuContentMask,
     color: Hsla,
     transformation: TransformationMatrix,
 }
@@ -1375,6 +1424,7 @@ struct MonoSpriteVarying {
     @builtin(position) position: vec4<f32>,
     @location(0) tile_position: vec2<f32>,
     @location(1) @interpolate(flat) color: vec4<f32>,
+    @location(2) @interpolate(flat) clip_range: vec2<u32>,
     @location(3) clip_distances: vec4<f32>,
 }
 
@@ -1388,7 +1438,10 @@ fn vs_mono_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
 
     out.tile_position = to_tile_position(unit_vertex, sprite.tile);
     out.color = hsla_to_rgba(sprite.color);
-    out.clip_distances = distance_from_clip_rect_transformed(unit_vertex, sprite.bounds, sprite.content_mask, sprite.transformation);
+    out.clip_range = vec2<u32>(sprite.content_mask.clip_start, sprite.content_mask.clip_count);
+    // Rounded clips are tested against the fragment's window position, so they
+    // also apply to transformed sprites.
+    out.clip_distances = distance_from_clip_rect_transformed(unit_vertex, sprite.bounds, sprite.content_mask.bounds, sprite.transformation);
     return out;
 }
 
@@ -1402,7 +1455,8 @@ fn fs_mono_sprite(input: MonoSpriteVarying) -> @location(0) vec4<f32> {
         return vec4<f32>(0.0);
     }
 
-    return blend_color(input.color, alpha_corrected);
+    let clip_alpha = rounded_clip_coverage(input.position.xy, input.clip_range.x, input.clip_range.y);
+    return blend_color(input.color, alpha_corrected * clip_alpha);
 }
 
 // --- polychrome sprites --- //
@@ -1414,7 +1468,7 @@ struct PolychromeSprite {
     grayscale: u32,
     opacity: f32,
     bounds: Bounds,
-    content_mask: Bounds,
+    content_mask: GpuContentMask,
     corner_radii: Corners,
 }
 
@@ -1442,10 +1496,11 @@ fn vs_poly_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
     let sprite = load_poly_sprite(instance_id);
 
     var out = PolySpriteVarying();
-    let clipped = clip_to_mask(unit_vertex, sprite.bounds, sprite.content_mask);
+    let clipped = clip_to_mask(unit_vertex, sprite.bounds, sprite.content_mask.bounds);
     out.position = to_device_position_impl(clipped.position);
     out.tile_position = to_tile_position(clipped.unit_vertex, sprite.tile);
-    let simple = !has_rounded_corners(sprite.corner_radii) && sprite.grayscale == 0u;
+    let simple = !has_rounded_corners(sprite.corner_radii) && sprite.grayscale == 0u
+        && sprite.content_mask.clip_count == 0u;
     out.sprite_id = instance_id | select(0u, SIMPLE_PRIMITIVE_FLAG, simple);
     out.opacity = sprite.opacity;
     out.tile_texel_centers = tile_texel_centers(sprite.tile);
@@ -1467,7 +1522,8 @@ fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
         color = vec4<f32>(vec3<f32>(dot(color.rgb, GRAYSCALE_FACTORS)), color.a);
     }
     let distance = quad_sdf(input.position.xy, sprite.bounds, sprite.corner_radii);
-    return blend_color(color, input.opacity * saturate(0.5 - distance));
+    let clip_alpha = content_mask_coverage(input.position.xy, sprite.content_mask);
+    return blend_color(color, input.opacity * saturate(0.5 - distance) * clip_alpha);
 }
 
 // --- surfaces --- //

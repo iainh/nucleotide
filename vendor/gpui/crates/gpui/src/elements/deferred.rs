@@ -319,9 +319,7 @@ mod tests {
             let overlay = |bounds: Bounds<_>, window: &mut Window, cx: &mut _| {
                 let mut overlay = div().size(px(200.)).occlude().into_any_element();
                 overlay.layout_as_root(AvailableSpace::min_size(), window, cx);
-                let mask = ContentMask {
-                    bounds: Bounds::new(bounds.origin, size(px(100.), px(200.))),
-                };
+                let mask = ContentMask::new(Bounds::new(bounds.origin, size(px(100.), px(200.))));
                 window.defer_draw(overlay, bounds.origin, 1, Some(mask));
             };
             div()

@@ -7,10 +7,10 @@ use std::borrow::Cow;
 
 use anyhow::{Context as _, Result};
 use gpui::{
-    AtlasKey, AtlasTile, BorderStyle, Bounds, ColorSpace, ContentMask, Corners, DevicePixels,
-    Edges, Hsla, ImageId, PlatformAtlas, PlatformHeadlessRenderer, Point, PolychromeSprite, Quad,
-    RenderImageParams, RenderSvgParams, ScaledPixels, Scene, SharedString, Size, linear_color_stop,
-    linear_gradient,
+    AtlasKey, AtlasTile, BorderStyle, Bounds, ColorSpace, Corners, DevicePixels, Edges,
+    GpuContentMask, Hsla, ImageId, PlatformAtlas, PlatformHeadlessRenderer, Point,
+    PolychromeSprite, Quad, RenderImageParams, RenderSvgParams, ScaledPixels, Scene, SharedString,
+    Size, linear_color_stop, linear_gradient,
 };
 
 /// Channels may differ by this much from the expected value, so the assertions hold across
@@ -48,12 +48,13 @@ fn gradient_midpoint(
         order: 0,
         border_style: BorderStyle::Solid,
         bounds,
-        content_mask: ContentMask { bounds },
+        content_mask: GpuContentMask::new(bounds),
         background: linear_gradient(90., linear_color_stop(from, 0.), linear_color_stop(to, 1.))
             .color_space(color_space),
         border_color: from,
         corner_radii: Corners::default(),
         border_widths: Edges::default(),
+        pad: [0; 2],
     });
     scene.finish();
     let size = Size {
@@ -334,11 +335,12 @@ fn solid_quad(x: f32, y: f32, width: f32, height: f32, color: Hsla) -> Quad {
         order: 0,
         border_style: BorderStyle::Solid,
         bounds,
-        content_mask: ContentMask { bounds },
+        content_mask: GpuContentMask::new(bounds),
         background: color.into(),
         border_color: color,
         corner_radii: Corners::default(),
         border_widths: Edges::default(),
+        pad: [0; 2],
     }
 }
 
@@ -359,7 +361,7 @@ fn sprite_scene(tile: AtlasTile, side: f32) -> Scene {
         grayscale: false.into(),
         opacity: 1.0,
         bounds,
-        content_mask: ContentMask { bounds },
+        content_mask: GpuContentMask::new(bounds),
         corner_radii: Corners::default(),
     });
     scene.finish();

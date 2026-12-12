@@ -22,6 +22,9 @@ fn fs_subpixel_sprite(input: MonoSpriteVarying) -> SubpixelSpriteFragmentOutput 
 
     var out = SubpixelSpriteFragmentOutput();
     out.foreground = vec4<f32>(input.color.rgb, 1.0);
-    out.alpha = vec4<f32>(input.color.a * alpha_corrected, 1.0);
+    // The pipeline scales the foreground by the second source's alpha, so only
+    // that alpha takes the clip coverage; scaling both would apply it twice.
+    let clip_alpha = rounded_clip_coverage(input.position.xy, input.clip_range.x, input.clip_range.y);
+    out.alpha = vec4<f32>(input.color.a * alpha_corrected * clip_alpha, 1.0);
     return out;
 }

@@ -74,6 +74,10 @@ fn read_bounds(cursor: ptr<function, InstanceCursor>) -> Bounds {
     return Bounds(read_vec2_f32(cursor), read_vec2_f32(cursor));
 }
 
+fn read_content_mask(cursor: ptr<function, InstanceCursor>) -> GpuContentMask {
+    return GpuContentMask(read_bounds(cursor), read_word(cursor), read_word(cursor));
+}
+
 fn read_corners(cursor: ptr<function, InstanceCursor>) -> Corners {
     return Corners(
         read_f32(cursor),
@@ -138,7 +142,7 @@ fn read_transformation(cursor: ptr<function, InstanceCursor>) -> TransformationM
 fn load_quad(instance_id: u32) -> Quad {
     // Keep this fixed-layout decoder explicit. Some WebGL shader compilers fail
     // to optimize the cursor's branches and dynamic vector indexing for quads.
-    let first_texel_index = instance_id * 10u;
+    let first_texel_index = instance_id * 11u;
     let width = textureDimensions(t_instances).x;
     let texel0 = fetch_instance_texel(first_texel_index, width);
     let texel1 = fetch_instance_texel(first_texel_index + 1u, width);
@@ -150,6 +154,7 @@ fn load_quad(instance_id: u32) -> Quad {
     let texel7 = fetch_instance_texel(first_texel_index + 7u, width);
     let texel8 = fetch_instance_texel(first_texel_index + 8u, width);
     let texel9 = fetch_instance_texel(first_texel_index + 9u, width);
+    let texel10 = fetch_instance_texel(first_texel_index + 10u, width);
 
     let values0 = bitcast<vec4<f32>>(texel0);
     let values1 = bitcast<vec4<f32>>(texel1);
@@ -161,43 +166,45 @@ fn load_quad(instance_id: u32) -> Quad {
     let values7 = bitcast<vec4<f32>>(texel7);
     let values8 = bitcast<vec4<f32>>(texel8);
     let values9 = bitcast<vec4<f32>>(texel9);
+    let values10 = bitcast<vec4<f32>>(texel10);
 
     return Quad(
         texel0.x,
         texel0.y,
         Bounds(values0.zw, values1.xy),
-        Bounds(values1.zw, values2.xy),
+        GpuContentMask(Bounds(values1.zw, values2.xy), texel2.z, texel2.w),
         Background(
-            texel2.z,
-            texel2.w,
-            Hsla(values3.x, values3.y, values3.z, values3.w),
-            values4.x,
+            texel3.x,
+            texel3.y,
+            Hsla(values3.z, values3.w, values4.x, values4.y),
+            values4.z,
             array<LinearColorStop, 2>(
                 LinearColorStop(
-                    Hsla(values4.y, values4.z, values4.w, values5.x),
-                    values5.y,
+                    Hsla(values4.w, values5.x, values5.y, values5.z),
+                    values5.w,
                 ),
                 LinearColorStop(
-                    Hsla(values5.z, values5.w, values6.x, values6.y),
-                    values6.z,
+                    Hsla(values6.x, values6.y, values6.z, values6.w),
+                    values7.x,
                 ),
             ),
-            texel6.w,
+            texel7.y,
         ),
-        Hsla(values7.x, values7.y, values7.z, values7.w),
-        Corners(values8.x, values8.y, values8.z, values8.w),
-        Edges(values9.x, values9.y, values9.z, values9.w),
+        Hsla(values7.z, values7.w, values8.x, values8.y),
+        Corners(values8.z, values8.w, values9.x, values9.y),
+        Edges(values9.z, values9.w, values10.x, values10.y),
+        texel10.zw,
     );
 }
 
 fn load_shadow(instance_id: u32) -> Shadow {
-    var cursor = instance_cursor(instance_id * 28u);
+    var cursor = instance_cursor(instance_id * 30u);
     return Shadow(
         read_word(&cursor),
         read_f32(&cursor),
         read_bounds(&cursor),
         read_corners(&cursor),
-        read_bounds(&cursor),
+        read_content_mask(&cursor),
         read_hsla(&cursor),
         read_bounds(&cursor),
         read_corners(&cursor),
@@ -235,10 +242,10 @@ fn load_path_curve(index: u32) -> PathCurve {
 }
 
 fn load_path_paint(index: u32) -> PathPaint {
-    var cursor = instance_cursor((globals.path_paint_base + index) * 28u);
+    var cursor = instance_cursor((globals.path_paint_base + index) * 30u);
     return PathPaint(
         read_bounds(&cursor),
-        read_bounds(&cursor),
+        read_content_mask(&cursor),
         read_background(&cursor),
         read_word(&cursor),
         read_word(&cursor),
@@ -246,12 +253,12 @@ fn load_path_paint(index: u32) -> PathPaint {
 }
 
 fn load_underline(instance_id: u32) -> Underline {
-    var cursor = instance_cursor(instance_id * 16u);
+    var cursor = instance_cursor(instance_id * 18u);
     return Underline(
         read_word(&cursor),
         read_f32(&cursor),
         read_bounds(&cursor),
-        read_bounds(&cursor),
+        read_content_mask(&cursor),
         read_hsla(&cursor),
         read_f32(&cursor),
         read_word(&cursor),
@@ -259,20 +266,20 @@ fn load_underline(instance_id: u32) -> Underline {
 }
 
 fn load_mono_sprite(instance_id: u32) -> MonochromeSprite {
-    var cursor = instance_cursor(instance_id * 28u);
+    var cursor = instance_cursor(instance_id * 30u);
     return MonochromeSprite(
         read_word(&cursor),
         read_word(&cursor),
         read_atlas_tile(&cursor),
         read_bounds(&cursor),
-        read_bounds(&cursor),
+        read_content_mask(&cursor),
         read_hsla(&cursor),
         read_transformation(&cursor),
     );
 }
 
 fn load_poly_sprite(instance_id: u32) -> PolychromeSprite {
-    var cursor = instance_cursor(instance_id * 24u);
+    var cursor = instance_cursor(instance_id * 26u);
     return PolychromeSprite(
         read_word(&cursor),
         read_word(&cursor),
@@ -280,7 +287,13 @@ fn load_poly_sprite(instance_id: u32) -> PolychromeSprite {
         read_word(&cursor),
         read_f32(&cursor),
         read_bounds(&cursor),
-        read_bounds(&cursor),
+        read_content_mask(&cursor),
         read_corners(&cursor),
     );
+}
+
+// This frame's rounded clips start at `globals.rounded_clip_base` in the instance texture.
+fn load_rounded_clip(index: u32) -> RoundedClip {
+    var cursor = instance_cursor((globals.rounded_clip_base + index) * 8u);
+    return RoundedClip(read_bounds(&cursor), read_corners(&cursor));
 }

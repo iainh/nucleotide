@@ -5,13 +5,15 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AtlasTextureId, AtlasTile, Background, Bounds, ContentMask, Corners, Edges, HitboxId, Hsla,
-    NativeViewId, Path, PathTiles, Pixels, Point, Radians, ScaledPixels, Size, TimedTransformation,
-    bounds_tree::BoundsTree,
+    AtlasTextureId, AtlasTile, Background, Bounds, ContentMask, Corners, Edges, GpuContentMask,
+    HitboxId, Hsla, NativeViewId, Path, PathTiles, Pixels, Point, Radians, RoundedClip,
+    ScaledPixels, Size, TimedTransformation, bounds_tree::BoundsTree,
 };
+use gpui_util::collections::FxHashMap;
 use smallvec::SmallVec;
 use std::{
-    collections::VecDeque, fmt::Debug, iter::Peekable, ops::Range, rc::Rc, slice, time::Duration,
+    collections::VecDeque, fmt::Debug, iter::Peekable, ops::Range, rc::Rc, slice, sync::Arc,
+    time::Duration,
 };
 
 #[expect(missing_docs)]
@@ -66,6 +68,13 @@ pub struct Scene {
     pub polychrome_sprites: Vec<PolychromeSprite>,
     pub surfaces: Vec<PaintSurface>,
     pub native_views: Vec<PaintNativeView>,
+    /// The rounded clips that primitives' [`GpuContentMask`]s refer to by index.
+    pub rounded_clips: Vec<RoundedClip<ScaledPixels>>,
+    /// Where each distinct chain of rounded clips was stored in `rounded_clips`.
+    rounded_clip_ranges: FxHashMap<Vec<[u32; 8]>, (u32, u32)>,
+    /// The most recently registered window clips, which consecutive primitives
+    /// usually share, to skip hashing them again.
+    last_rounded_clips: Option<(Arc<[RoundedClip<Pixels>]>, f32, (u32, u32))>,
     animations: Vec<SpriteAnimation>,
 }
 
@@ -85,7 +94,99 @@ impl Scene {
         self.polychrome_sprites.clear();
         self.surfaces.clear();
         self.native_views.clear();
+        self.rounded_clips.clear();
+        self.rounded_clip_ranges.clear();
+        self.last_rounded_clips = None;
         self.animations.clear();
+    }
+
+    /// Stores the mask's rounded clips in this scene, returning the mask that
+    /// primitives inserted into this scene carry.
+    pub fn register_content_mask(
+        &mut self,
+        mask: &ContentMask<ScaledPixels>,
+    ) -> GpuContentMask<ScaledPixels> {
+        let (clip_start, clip_count) = self.intern_rounded_clips(&mask.rounded_clips);
+        GpuContentMask {
+            bounds: mask.bounds,
+            clip_start,
+            clip_count,
+        }
+    }
+
+    /// Stores window-space rounded clips, scaled to device pixels, returning
+    /// their range in [`Self::rounded_clips`].
+    pub(crate) fn register_rounded_clips(
+        &mut self,
+        clips: &Arc<[RoundedClip<Pixels>]>,
+        scale_factor: f32,
+    ) -> (u32, u32) {
+        if clips.is_empty() {
+            return (0, 0);
+        }
+        if let Some((last, last_scale_factor, range)) = &self.last_rounded_clips
+            && Arc::ptr_eq(last, clips)
+            && *last_scale_factor == scale_factor
+        {
+            return *range;
+        }
+        let scaled = clips
+            .iter()
+            .map(|clip| RoundedClip {
+                bounds: clip.bounds.scale(scale_factor),
+                corner_radii: clip.corner_radii.scale(scale_factor),
+            })
+            .collect::<SmallVec<[_; 4]>>();
+        let range = self.intern_rounded_clips(&scaled);
+        self.last_rounded_clips = Some((clips.clone(), scale_factor, range));
+        range
+    }
+
+    fn intern_rounded_clips(&mut self, clips: &[RoundedClip<ScaledPixels>]) -> (u32, u32) {
+        if clips.is_empty() {
+            return (0, 0);
+        }
+        let key = clips
+            .iter()
+            .map(|clip| {
+                [
+                    clip.bounds.origin.x.0,
+                    clip.bounds.origin.y.0,
+                    clip.bounds.size.width.0,
+                    clip.bounds.size.height.0,
+                    clip.corner_radii.top_left.0,
+                    clip.corner_radii.top_right.0,
+                    clip.corner_radii.bottom_right.0,
+                    clip.corner_radii.bottom_left.0,
+                ]
+                // Treat -0.0 and 0.0 as the same value.
+                .map(|value| if value == 0.0 { 0 } else { value.to_bits() })
+            })
+            .collect::<Vec<_>>();
+        if let Some(range) = self.rounded_clip_ranges.get(&key) {
+            return *range;
+        }
+        // Shaders index the table with 32-bit integers.
+        let clip_start = u32::try_from(self.rounded_clips.len())
+            .ok()
+            .filter(|start| start.checked_add(clips.len() as u32).is_some())
+            .expect("rounded clip table exceeds 32-bit indices");
+        let range = (clip_start, clips.len() as u32);
+        self.rounded_clips.extend_from_slice(clips);
+        self.rounded_clip_ranges.insert(key, range);
+        range
+    }
+
+    /// Clones a primitive of `prev_scene`, moving its rounded clips into this scene.
+    fn adopt_primitive(&mut self, primitive: &Primitive, prev_scene: &Scene) -> Primitive {
+        let mut primitive = primitive.clone();
+        let mask = primitive.content_mask_mut();
+        if mask.clip_count != 0 {
+            let start = mask.clip_start as usize;
+            let clips = &prev_scene.rounded_clips[start..start + mask.clip_count as usize];
+            (mask.clip_start, mask.clip_count) = self.intern_rounded_clips(clips);
+        }
+        primitive
     }
 
     /// Inserts a sprite that [`Self::advance_animations`] keeps moving. The
@@ -314,19 +415,20 @@ impl Scene {
         while let [operation, rest @ ..] = operations {
             match operation {
                 PaintOperation::Primitive(primitive) => {
-                    // Animation ids index the scene they were inserted into.
-                    if let Primitive::MonochromeSprite(sprite) = primitive
+                    // Clip ranges and animation ids index the scene they were inserted into.
+                    let primitive = self.adopt_primitive(primitive, prev_scene);
+                    if let Primitive::MonochromeSprite(sprite) = &primitive
                         && let Some(animation) =
                             prev_scene.animations.get(sprite.animation.0 as usize)
                     {
                         self.insert_animated_sprite(*sprite, *animation);
                     } else {
-                        self.insert_primitive(primitive.clone());
+                        self.insert_primitive(primitive);
                     }
                     operations = rest;
                 }
                 PaintOperation::StartLayer(_) => {
-                    match self.try_replay_flat_layer(operations, &prev_scene.animations) {
+                    match self.try_replay_flat_layer(operations, prev_scene) {
                         Some(consumed) => operations = &operations[consumed..],
                         None => {
                             self.push_layer();
@@ -349,8 +451,9 @@ impl Scene {
     fn try_replay_flat_layer(
         &mut self,
         operations: &[PaintOperation],
-        prev_animations: &[SpriteAnimation],
+        prev_scene: &Scene,
     ) -> Option<usize> {
+        let prev_animations = &prev_scene.animations;
         if !self.layer_stack.is_empty() {
             return None;
         }
@@ -374,16 +477,22 @@ impl Scene {
                 layer_bounds.max_kind,
                 layer_bounds.max_shared_kind,
             );
+            self.paint_operations.reserve(primitives.len() + 2);
+            self.paint_operations.push(operations[0].clone());
             for operation in primitives {
                 if let PaintOperation::Primitive(primitive) = operation {
-                    self.push_primitive(primitive, order);
+                    let primitive = self.adopt_primitive(primitive, prev_scene);
+                    self.push_primitive(&primitive, order);
+                    self.paint_operations
+                        .push(PaintOperation::Primitive(primitive));
                 }
             }
+            self.paint_operations.push(PaintOperation::EndLayer);
+        } else {
+            self.paint_operations
+                .extend([operations[0].clone(), PaintOperation::EndLayer]);
         }
-        let consumed = end + 2;
-        self.paint_operations
-            .extend(operations[..consumed].iter().cloned());
-        Some(consumed)
+        Some(end + 2)
     }
 
     pub fn finish(&mut self) {
@@ -649,7 +758,7 @@ impl Primitive {
             .intersect(&self.content_mask().bounds)
     }
 
-    pub fn content_mask(&self) -> &ContentMask<ScaledPixels> {
+    pub fn content_mask(&self) -> &GpuContentMask<ScaledPixels> {
         match self {
             Primitive::Shadow(shadow) => &shadow.content_mask,
             Primitive::Quad(quad) => &quad.content_mask,
@@ -660,6 +769,20 @@ impl Primitive {
             Primitive::PolychromeSprite(sprite) => &sprite.content_mask,
             Primitive::Surface(surface) => &surface.content_mask,
             Primitive::NativeView(native_view) => &native_view.content_mask,
+        }
+    }
+
+    fn content_mask_mut(&mut self) -> &mut GpuContentMask<ScaledPixels> {
+        match self {
+            Primitive::Shadow(shadow) => &mut shadow.content_mask,
+            Primitive::Quad(quad) => &mut quad.content_mask,
+            Primitive::Path(path) => &mut path.paint.content_mask,
+            Primitive::Underline(underline) => &mut underline.content_mask,
+            Primitive::MonochromeSprite(sprite) => &mut sprite.content_mask,
+            Primitive::SubpixelSprite(sprite) => &mut sprite.content_mask,
+            Primitive::PolychromeSprite(sprite) => &mut sprite.content_mask,
+            Primitive::Surface(surface) => &mut surface.content_mask,
+            Primitive::NativeView(native_view) => &mut native_view.content_mask,
         }
     }
 }
@@ -970,11 +1093,13 @@ pub struct Quad {
     pub order: DrawOrder,
     pub border_style: BorderStyle,
     pub bounds: Bounds<ScaledPixels>,
-    pub content_mask: ContentMask<ScaledPixels>,
+    pub content_mask: GpuContentMask<ScaledPixels>,
     pub background: Background,
     pub border_color: Hsla,
     pub corner_radii: Corners<ScaledPixels>,
     pub border_widths: Edges<ScaledPixels>,
+    /// Keeps the size a multiple of 16 bytes, which WebGL's quad decoder reads whole.
+    pub pad: [u32; 2],
 }
 
 impl From<Quad> for Primitive {
@@ -993,7 +1118,7 @@ pub struct Underline {
     /// logical size at every scale factor.
     pub wave_thickness: ScaledPixels,
     pub bounds: Bounds<ScaledPixels>,
-    pub content_mask: ContentMask<ScaledPixels>,
+    pub content_mask: GpuContentMask<ScaledPixels>,
     pub color: Hsla,
     pub thickness: ScaledPixels,
     pub wavy: PaddedBool32,
@@ -1013,7 +1138,7 @@ pub struct Shadow {
     pub blur_radius: ScaledPixels,
     pub bounds: Bounds<ScaledPixels>,
     pub corner_radii: Corners<ScaledPixels>,
-    pub content_mask: ContentMask<ScaledPixels>,
+    pub content_mask: GpuContentMask<ScaledPixels>,
     pub color: Hsla,
     pub shape_bounds: Bounds<ScaledPixels>,
     pub shape_corner_radii: Corners<ScaledPixels>,
@@ -1174,7 +1299,7 @@ pub struct MonochromeSprite {
     pub animation: SpriteAnimationId,
     pub tile: AtlasTile,
     pub bounds: Bounds<ScaledPixels>,
-    pub content_mask: ContentMask<ScaledPixels>,
+    pub content_mask: GpuContentMask<ScaledPixels>,
     pub color: Hsla,
     pub transformation: TransformationMatrix,
 }
@@ -1239,7 +1364,7 @@ pub struct SubpixelSprite {
     pub pad: u32, // align to 8 bytes
     pub tile: AtlasTile,
     pub bounds: Bounds<ScaledPixels>,
-    pub content_mask: ContentMask<ScaledPixels>,
+    pub content_mask: GpuContentMask<ScaledPixels>,
     pub color: Hsla,
     pub transformation: TransformationMatrix,
 }
@@ -1260,7 +1385,7 @@ pub struct PolychromeSprite {
     pub grayscale: PaddedBool32,
     pub opacity: f32,
     pub bounds: Bounds<ScaledPixels>,
-    pub content_mask: ContentMask<ScaledPixels>,
+    pub content_mask: GpuContentMask<ScaledPixels>,
     pub corner_radii: Corners<ScaledPixels>,
 }
 
@@ -1275,7 +1400,7 @@ impl From<PolychromeSprite> for Primitive {
 pub struct PaintSurface {
     pub order: DrawOrder,
     pub bounds: Bounds<ScaledPixels>,
-    pub content_mask: ContentMask<ScaledPixels>,
+    pub content_mask: GpuContentMask<ScaledPixels>,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
 }
@@ -1302,7 +1427,7 @@ pub struct PaintNativeView {
     /// Where the view is laid out, before clipping.
     pub bounds: Bounds<ScaledPixels>,
     /// The clip applied to the view.
-    pub content_mask: ContentMask<ScaledPixels>,
+    pub content_mask: GpuContentMask<ScaledPixels>,
     /// The color to show where the view has not caught up with these bounds,
     /// or a transparent color for none.
     pub background: Hsla,
@@ -1332,7 +1457,7 @@ pub struct PathCurve {
 pub struct PathPaint {
     /// The path's bounds, in device pixels.
     pub bounds: Bounds<ScaledPixels>,
-    pub content_mask: ContentMask<ScaledPixels>,
+    pub content_mask: GpuContentMask<ScaledPixels>,
     pub color: Background,
     pub even_odd: PaddedBool32,
     pub pad: u32, // align to 8 bytes
@@ -1364,14 +1489,14 @@ pub struct PaintedPath {
 
 #[expect(missing_docs)]
 impl PaintedPath {
-    /// Bins `path` into tiles, to be filled with `color` within `content_mask`.
+    /// Bins `path` into tiles, to be filled with `color` within `content_mask`,
+    /// whose clips belong to the scene the path is inserted into.
     pub fn new(
         path: Path,
         scale_factor: f32,
-        content_mask: ContentMask<Pixels>,
+        content_mask: GpuContentMask<ScaledPixels>,
         color: Background,
     ) -> Self {
-        let content_mask = content_mask.scale(scale_factor);
         let mut tiles = path.bin(scale_factor);
         tiles.retain_visible(content_mask.bounds);
         let paint = PathPaint {
@@ -1432,7 +1557,7 @@ mod tests {
     fn quad(x: f32) -> Quad {
         Quad {
             bounds: square(x),
-            content_mask: ContentMask { bounds: square(x) },
+            content_mask: GpuContentMask::new(square(x)),
             ..Default::default()
         }
     }
@@ -1442,7 +1567,7 @@ mod tests {
             order: 0,
             wave_thickness: ScaledPixels(1.),
             bounds: square(x),
-            content_mask: ContentMask { bounds: square(x) },
+            content_mask: GpuContentMask::new(square(x)),
             color: Hsla::default(),
             thickness: ScaledPixels(1.),
             wavy: false.into(),
@@ -1488,7 +1613,7 @@ mod tests {
             id: NativeViewId::for_test(1),
             hitbox_id: HitboxId::placeholder(),
             bounds: square(0.),
-            content_mask: ContentMask { bounds: square(0.) },
+            content_mask: GpuContentMask::new(square(0.)),
             background: Hsla::default(),
         });
         scene.insert_primitive(quad(0.));
@@ -1508,7 +1633,7 @@ mod tests {
             id: NativeViewId::for_test(1),
             hitbox_id,
             bounds: square(x),
-            content_mask: ContentMask { bounds: square(x) },
+            content_mask: GpuContentMask::new(square(x)),
             background: Hsla::default(),
         };
         let first_hitbox = HitboxId::placeholder();
@@ -1631,7 +1756,7 @@ mod tests {
             id: NativeViewId::for_test(1),
             hitbox_id: HitboxId::placeholder(),
             bounds: square(0.),
-            content_mask: ContentMask { bounds: square(0.) },
+            content_mask: GpuContentMask::new(square(0.)),
             background: Hsla::default(),
         });
         first.insert_primitive(quad(0.));
@@ -1666,5 +1791,162 @@ mod tests {
         assert_eq!(nested.quads.len(), first.quads.len());
         assert_eq!(nested.underlines.len(), first.underlines.len());
         assert_eq!(nested.native_views.len(), first.native_views.len());
+    }
+}
+
+#[cfg(test)]
+mod rounded_clip_tests {
+    use super::*;
+    use crate::{point, px, size};
+
+    fn rounded(radius: f32) -> ContentMask<ScaledPixels> {
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.)));
+        ContentMask::rounded(bounds, Corners::all(px(radius))).scale(1.)
+    }
+
+    #[test]
+    fn gpu_clip_layouts_match_the_shaders() {
+        assert_eq!(size_of::<GpuContentMask<ScaledPixels>>(), 24);
+        assert_eq!(
+            std::mem::offset_of!(GpuContentMask<ScaledPixels>, clip_start),
+            16
+        );
+        assert_eq!(size_of::<RoundedClip<ScaledPixels>>(), 32);
+        assert_eq!(
+            std::mem::offset_of!(RoundedClip<ScaledPixels>, corner_radii),
+            16
+        );
+        // WebGL decodes quads in whole 16-byte texels.
+        assert_eq!(size_of::<Quad>() % 16, 0);
+    }
+
+    #[test]
+    fn registering_clip_chains_deduplicates_them() {
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.)));
+        let mut mask = ContentMask::new(bounds);
+        for radius in 1..=128 {
+            mask = mask.intersect(&ContentMask::rounded(
+                bounds,
+                Corners::all(px(radius as f32 / 4.)),
+            ));
+        }
+        let scaled = mask.scale(2.);
+        let mut scene = Scene::default();
+        let registered = scene.register_content_mask(&scaled);
+        assert_eq!(registered.bounds, bounds.scale(2.));
+        assert_eq!(registered.clip_count, 128);
+        assert_eq!(scene.rounded_clips, scaled.rounded_clips.as_ref());
+        assert_eq!(scene.register_content_mask(&mask.scale(2.)), registered);
+        assert_eq!(
+            scene.register_rounded_clips(&mask.rounded_clips, 2.),
+            (registered.clip_start, registered.clip_count)
+        );
+        assert_eq!(scene.rounded_clips.len(), 128);
+
+        let rectangular = scene.register_content_mask(&ContentMask::new(bounds).scale(2.));
+        assert!(rectangular.is_rectangular());
+        assert_eq!(scene.rounded_clips.len(), 128);
+
+        scene.clear();
+        assert!(scene.rounded_clips.is_empty());
+        assert_eq!(
+            scene.register_rounded_clips(&mask.rounded_clips, 2.),
+            (0, 128)
+        );
+    }
+
+    #[test]
+    fn intersecting_a_mask_with_itself_adds_no_clips() {
+        let mask = ContentMask::rounded(
+            Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.))),
+            Corners::all(px(10.)),
+        );
+        let other = ContentMask::rounded(
+            Bounds::new(point(px(10.), px(0.)), size(px(100.), px(100.))),
+            Corners::all(px(10.)),
+        );
+        let nested = mask.intersect(&other);
+        assert_eq!(nested.rounded_clips.len(), 2);
+        assert_eq!(nested.intersect(&mask).rounded_clips.len(), 2);
+        assert_eq!(mask.intersect(&mask), mask);
+    }
+
+    fn quad_with(scene: &mut Scene, mask: &ContentMask<ScaledPixels>) -> Quad {
+        Quad {
+            bounds: mask.bounds,
+            content_mask: scene.register_content_mask(mask),
+            ..Quad::default()
+        }
+    }
+
+    fn path_with(content_mask: GpuContentMask<ScaledPixels>) -> PaintedPath {
+        let mut path = crate::PathBuilder::fill();
+        path.move_to(point(px(0.), px(0.)));
+        path.line_to(point(px(100.), px(0.)));
+        path.line_to(point(px(100.), px(100.)));
+        path.close();
+        PaintedPath::new(
+            path.build().unwrap(),
+            1.,
+            content_mask,
+            Hsla::default().into(),
+        )
+    }
+
+    fn clips_of(
+        scene: &Scene,
+        mask: &GpuContentMask<ScaledPixels>,
+    ) -> Vec<RoundedClip<ScaledPixels>> {
+        let start = mask.clip_start as usize;
+        scene.rounded_clips[start..start + mask.clip_count as usize].to_vec()
+    }
+
+    #[test]
+    fn replay_moves_clips_into_the_new_scene() {
+        let (first, second) = (rounded(10.), rounded(20.));
+        let mut previous = Scene::default();
+        let quad = quad_with(&mut previous, &first);
+        previous.insert_primitive(quad);
+        let quad = quad_with(&mut previous, &second);
+        previous.insert_primitive(quad);
+        previous.insert_primitive(path_with(quad.content_mask));
+        // A flat layer, which replay inserts in one step.
+        previous.push_layer();
+        let quad = quad_with(&mut previous, &first);
+        previous.insert_primitive(quad);
+        previous.pop_layer();
+
+        // The second clip lands at a different index in the next scene.
+        let mut next = Scene::default();
+        let quad = quad_with(&mut next, &second);
+        next.insert_primitive(quad);
+        next.replay(1..previous.len(), &previous);
+        next.finish();
+        assert_eq!(next.rounded_clips.len(), 2);
+        assert_eq!(next.quads.len(), 3);
+        let radii = |scene: &Scene| {
+            scene
+                .quads
+                .iter()
+                .map(|quad| {
+                    clips_of(scene, &quad.content_mask)[0]
+                        .corner_radii
+                        .top_left
+                        .0
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(radii(&next), [20., 20., 10.]);
+        assert_eq!(
+            clips_of(&next, &next.paths[0].paint.content_mask),
+            second.rounded_clips.to_vec()
+        );
+
+        // Replaying the replayed scene must not depend on the one it came from.
+        previous.clear();
+        previous.replay(0..next.len(), &next);
+        previous.finish();
+        assert_eq!(radii(&previous), [20., 20., 10.]);
+        assert_eq!(previous.rounded_clips.len(), 2);
     }
 }

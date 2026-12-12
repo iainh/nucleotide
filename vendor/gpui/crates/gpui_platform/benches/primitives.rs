@@ -12,8 +12,8 @@ use std::{fmt, rc::Rc, time::Duration};
 
 use gpui::{
     App, AtlasTextureId, AtlasTextureKind, AtlasTile, Background, BenchAppContext, Bounds,
-    BoxShadow, ContentMask, Context, Corners, DevicePixels, Hsla, IntoElement, PaintedPath, Path,
-    PathBuilder, Pixels, Render, Scene, SharedString, Styled, TextAlign, TextRun, TileId,
+    BoxShadow, Context, Corners, DevicePixels, GpuContentMask, Hsla, IntoElement, PaintedPath,
+    Path, PathBuilder, Pixels, Render, Scene, SharedString, Styled, TextAlign, TextRun, TileId,
     TransformationMatrix, UnderlineStyle, Window, canvas, fill, hsla, point,
     private::rand::{Rng as _, SeedableRng as _, rngs::StdRng},
     px, size,
@@ -289,10 +289,8 @@ fn glyph_tile(index: usize) -> AtlasTile {
     }
 }
 
-fn scene_content_mask() -> ContentMask<Pixels> {
-    ContentMask {
-        bounds: Bounds::new(point(px(0.), px(0.)), size(px(1_024.), px(1_024.))),
-    }
+fn scene_content_mask() -> GpuContentMask<gpui::ScaledPixels> {
+    GpuContentMask::new(Bounds::new(point(px(0.), px(0.)), size(px(1_024.), px(1_024.))).scale(1.))
 }
 
 fn build_scene(scene: &mut Scene, rectangles: &[Rectangle]) {
@@ -302,7 +300,7 @@ fn build_scene(scene: &mut Scene, rectangles: &[Rectangle]) {
 
 fn insert_primitives(scene: &mut Scene, rectangles: &[Rectangle]) {
     scene.clear();
-    let content_mask = scene_content_mask().scale(1.);
+    let content_mask = scene_content_mask();
     for (index, rectangle) in rectangles.iter().enumerate() {
         let bounds = rectangle.bounds.scale(1.);
         match &rectangle.kind {
@@ -315,6 +313,7 @@ fn insert_primitives(scene: &mut Scene, rectangles: &[Rectangle]) {
                 border_color: Default::default(),
                 corner_radii: Default::default(),
                 border_widths: Default::default(),
+                pad: [0; 2],
             }),
             Kind::Shadow => scene.insert_primitive(gpui::Shadow {
                 order: 0,

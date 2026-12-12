@@ -2981,8 +2981,8 @@ fn random_opacity(rng: &mut StdRng) -> f32 {
 mod tests {
     use super::*;
     use crate::{
-        AnyWindowHandle, Background, BorderStyle, Bounds, ContentMask, Corners, Edges, Pixels,
-        ScaledPixels, Size, TestAppContext, size,
+        AnyWindowHandle, Background, BorderStyle, Bounds, Corners, Edges, Pixels, ScaledPixels,
+        Size, TestAppContext, size,
     };
     use proptest::prelude::*;
     use std::collections::BTreeSet;
@@ -3069,7 +3069,7 @@ mod tests {
         order: u32,
         border_style: BorderStyle,
         bounds: Bounds<ScaledPixels>,
-        content_mask: ContentMask<ScaledPixels>,
+        content_mask: crate::GpuContentMask<ScaledPixels>,
         background: Background,
         border_color: Hsla,
         corner_radii: Corners<ScaledPixels>,

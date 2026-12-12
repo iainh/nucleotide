@@ -1195,8 +1195,7 @@ impl Frame {
         let mut set_hover_hitbox_count = false;
         let mut hit_test = HitTest::default();
         for hitbox in self.hitboxes.iter().rev() {
-            let bounds = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
-            if bounds.contains(&position) {
+            if hitbox.bounds.contains(&position) && hitbox.content_mask.contains(&position) {
                 hit_test.ids.push(hitbox.id);
                 if !set_hover_hitbox_count
                     && hitbox.behavior == HitboxBehavior::BlockMouseExceptScroll
@@ -1455,7 +1454,7 @@ enum InputModality {
 
 /// What painting a glyph needs from the window.
 pub(crate) struct GlyphPaintState {
-    content_mask: ContentMask<ScaledPixels>,
+    content_mask: GpuContentMask<ScaledPixels>,
     resolved_font: Option<(FontId, Pixels)>,
     subpixel_rendering: bool,
     raw_color: Option<Hsla>,
@@ -2861,27 +2860,152 @@ pub struct DispatchEventResult {
 }
 
 /// Indicates which region of the window is visible. Content falling outside of this mask will not be
-/// rendered. Currently, only rectangular content masks are supported, but we give the mask its own type
-/// to leave room to support more complex shapes in the future.
+/// rendered.
+///
+/// A mask is the intersection of a rectangle and any number of rounded rectangles. The bounds are
+/// the rectangular intersection of every clip; each rounded clip keeps its original geometry so its
+/// corners can be applied exactly when rendering and hit testing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ContentMask<P: Clone + Debug + Default + PartialEq> {
+    /// The rectangular intersection of all clips.
+    pub bounds: Bounds<P>,
+    /// Rounded rectangles, every one of which must contain a visible point.
+    pub rounded_clips: Arc<[RoundedClip<P>]>,
+}
+
+/// A rounded rectangle that clips content, in window coordinates.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
-pub struct ContentMask<P: Clone + Debug + Default + PartialEq> {
-    /// The bounds
+pub struct RoundedClip<P: Clone + Debug + Default + PartialEq> {
+    /// The rectangle before any intersection with other clips.
     pub bounds: Bounds<P>,
+    /// Circular corner radii.
+    pub corner_radii: Corners<P>,
+}
+
+/// The content mask of a primitive in a [`Scene`], in the form renderers upload.
+///
+/// The rounded clips live in the scene's [`Scene::rounded_clips`] table, so the clip range is only
+/// meaningful within the scene that holds the primitive.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct GpuContentMask<P: Clone + Debug + Default + PartialEq> {
+    /// The rectangular intersection of all clips.
+    pub bounds: Bounds<P>,
+    /// Index of the first rounded clip in the scene's table.
+    pub clip_start: u32,
+    /// Number of rounded clips; zero means the mask is a plain rectangle.
+    pub clip_count: u32,
+}
+
+impl<P: Clone + Debug + Default + PartialEq> ContentMask<P> {
+    /// Creates a rectangular mask.
+    pub fn new(bounds: Bounds<P>) -> Self {
+        Self {
+            bounds,
+            rounded_clips: Arc::default(),
+        }
+    }
+}
+
+impl<P: Clone + Debug + Default + PartialEq> GpuContentMask<P> {
+    /// Creates a rectangular mask.
+    pub fn new(bounds: Bounds<P>) -> Self {
+        Self {
+            bounds,
+            clip_start: 0,
+            clip_count: 0,
+        }
+    }
+
+    /// Whether the mask only clips to its rectangular bounds.
+    pub fn is_rectangular(&self) -> bool {
+        self.clip_count == 0
+    }
 }
 
 impl ContentMask<Pixels> {
+    /// Creates a mask with rounded corners, clamping the radii to fit the rectangle.
+    pub fn rounded(bounds: Bounds<Pixels>, corner_radii: Corners<Pixels>) -> Self {
+        let corner_radii = corner_radii
+            .map(|radius| (*radius).max(Pixels::ZERO))
+            .clamp_radii_for_quad_size(bounds.size);
+        if corner_radii == Corners::default() {
+            return Self::new(bounds);
+        }
+        Self {
+            bounds,
+            rounded_clips: Arc::from([RoundedClip {
+                bounds,
+                corner_radii,
+            }]),
+        }
+    }
+
     /// Scale the content mask's pixel units by the given scaling factor.
     pub fn scale(&self, factor: f32) -> ContentMask<ScaledPixels> {
         ContentMask {
             bounds: self.bounds.scale(factor),
+            rounded_clips: self
+                .rounded_clips
+                .iter()
+                .map(|clip| RoundedClip {
+                    bounds: clip.bounds.scale(factor),
+                    corner_radii: clip.corner_radii.scale(factor),
+                })
+                .collect(),
         }
     }
 
     /// Intersect the content mask with the given content mask.
     pub fn intersect(&self, other: &Self) -> Self {
         let bounds = self.bounds.intersect(&other.bounds);
-        ContentMask { bounds }
+        let rounded_clips = if self.rounded_clips.is_empty() {
+            other.rounded_clips.clone()
+        } else if other.rounded_clips.is_empty() || self.rounded_clips == other.rounded_clips {
+            self.rounded_clips.clone()
+        } else {
+            let mut clips = self.rounded_clips.to_vec();
+            // Nested elements often repeat an ancestor's clip, which adds nothing.
+            for clip in other.rounded_clips.iter() {
+                if !clips.contains(clip) {
+                    clips.push(*clip);
+                }
+            }
+            clips.into()
+        };
+        ContentMask {
+            bounds,
+            rounded_clips,
+        }
+    }
+
+    /// Whether the mask contains the point, honouring every rounded corner.
+    pub fn contains(&self, point: &Point<Pixels>) -> bool {
+        self.bounds.contains(point)
+            && self.rounded_clips.iter().all(|clip| {
+                let bounds = clip.bounds;
+                if !bounds.contains(point) {
+                    return false;
+                }
+                let half_width = bounds.size.width.0 / 2.;
+                let half_height = bounds.size.height.0 / 2.;
+                let dx = (point.x - bounds.origin.x).0 - half_width;
+                let dy = (point.y - bounds.origin.y).0 - half_height;
+                let radii = clip.corner_radii;
+                // Picks the corner the same way the shaders' `pick_corner_radius` does.
+                let radius = match (dx < 0., dy < 0.) {
+                    (true, true) => radii.top_left,
+                    (false, true) => radii.top_right,
+                    (false, false) => radii.bottom_right,
+                    (true, false) => radii.bottom_left,
+                }
+                .0;
+                let x = dx.abs() - half_width + radius;
+                let y = dy.abs() - half_height + radius;
+                let distance = x.max(0.).hypot(y.max(0.)) + x.max(y).min(0.) - radius;
+                distance <= 0.
+            })
     }
 }
 
@@ -4023,11 +4147,12 @@ impl Window {
 
         let mut paint_span = |start, end| {
             self.next_frame.scene.insert_primitive(Underline {
-                content_mask: ContentMask {
+                content_mask: GpuContentMask {
                     bounds: Bounds::from_corners(
                         point(start, bounds.top()),
                         point(end, bounds.bottom()),
                     ),
+                    ..underline.content_mask
                 },
                 ..underline
             });
@@ -4044,7 +4169,12 @@ impl Window {
         }
     }
 
-    fn underline(&self, origin: Point<Pixels>, width: Pixels, style: &UnderlineStyle) -> Underline {
+    fn underline(
+        &mut self,
+        origin: Point<Pixels>,
+        width: Pixels,
+        style: &UnderlineStyle,
+    ) -> Underline {
         Underline {
             order: 0,
             wave_thickness: self.wave_thickness(style.thickness),
@@ -4114,9 +4244,16 @@ impl Window {
     }
 
     #[inline]
-    fn snapped_content_mask(&self) -> ContentMask<ScaledPixels> {
-        ContentMask {
-            bounds: self.cover_bounds(self.content_mask().bounds),
+    fn snapped_content_mask(&mut self) -> GpuContentMask<ScaledPixels> {
+        let mask = self.content_mask();
+        let (clip_start, clip_count) = self
+            .next_frame
+            .scene
+            .register_rounded_clips(&mask.rounded_clips, self.scale_factor());
+        GpuContentMask {
+            bounds: self.cover_bounds(mask.bounds),
+            clip_start,
+            clip_count,
         }
     }
 
@@ -4753,8 +4890,9 @@ impl Window {
 
                 let prepaint_start = self.prepaint_index();
                 if let Some(mut element) = element {
-                    let content_mask =
-                        self.next_frame.deferred_draws[deferred_draw_ix].content_mask;
+                    let content_mask = self.next_frame.deferred_draws[deferred_draw_ix]
+                        .content_mask
+                        .clone();
                     let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
                         self.with_rendered_view(current_view, |window| {
                             window.with_rem_size(Some(rem_size), |window| {
@@ -4809,7 +4947,7 @@ impl Window {
                 .set_active_node(deferred_draw.parent_node);
 
             let paint_start = self.paint_index();
-            let content_mask = deferred_draw.content_mask;
+            let content_mask = deferred_draw.content_mask.clone();
             if let Some(element) = deferred_draw.element.as_mut() {
                 let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
                     self.with_rendered_view(deferred_draw.current_view, |window| {
@@ -4889,7 +5027,7 @@ impl Window {
                     parent_node: reused_subtree.refresh_node_id(deferred_draw.parent_node),
                     element_id_stack: deferred_draw.element_id_stack.clone(),
                     text_style_stack: deferred_draw.text_style_stack.clone(),
-                    content_mask: deferred_draw.content_mask,
+                    content_mask: deferred_draw.content_mask.clone(),
                     rem_size: deferred_draw.rem_size,
                     priority: deferred_draw.priority,
                     element: None,
@@ -5172,15 +5310,12 @@ impl Window {
     /// Obtain the current content mask. This method should only be called during element drawing.
     pub fn content_mask(&self) -> ContentMask<Pixels> {
         self.invalidator.debug_assert_paint_or_prepaint();
-        self.content_mask_stack
-            .last()
-            .cloned()
-            .unwrap_or_else(|| ContentMask {
-                bounds: Bounds {
-                    origin: Point::default(),
-                    size: self.viewport_size,
-                },
+        self.content_mask_stack.last().cloned().unwrap_or_else(|| {
+            ContentMask::new(Bounds {
+                origin: Point::default(),
+                size: self.viewport_size,
             })
+        })
     }
 
     /// Provide elements in the called function with a new namespace in which their identifiers must be unique.
@@ -5558,6 +5693,7 @@ impl Window {
             corner_radii: quad.corner_radii.scale(self.scale_factor()),
             border_widths: snapped_border_widths,
             border_style: quad.border_style,
+            pad: [0; 2],
         };
         self.insert_quad(quad);
     }
@@ -5610,8 +5746,9 @@ impl Window {
 
         if has_background {
             self.next_frame.scene.insert_primitive(Quad {
-                content_mask: ContentMask {
+                content_mask: GpuContentMask {
                     bounds: quad.content_mask.bounds.intersect(&inner_bounds),
+                    ..quad.content_mask
                 },
                 border_widths: Edges::default(),
                 corner_radii: Corners::default(),
@@ -5644,8 +5781,9 @@ impl Window {
 
         for strip in strips {
             self.next_frame.scene.insert_primitive(Quad {
-                content_mask: ContentMask {
+                content_mask: GpuContentMask {
                     bounds: quad.content_mask.bounds.intersect(&strip),
+                    ..quad.content_mask
                 },
                 ..strip_quad
             });
@@ -5660,6 +5798,15 @@ impl Window {
 
         let scale_factor = self.scale_factor();
         let content_mask = self.content_mask();
+        let (clip_start, clip_count) = self
+            .next_frame
+            .scene
+            .register_rounded_clips(&content_mask.rounded_clips, scale_factor);
+        let content_mask = GpuContentMask {
+            bounds: content_mask.bounds.scale(scale_factor),
+            clip_start,
+            clip_count,
+        };
         let opacity = self.element_opacity();
         let color: Background = color.into();
         self.next_frame.scene.insert_primitive(PaintedPath::new(
@@ -5702,12 +5849,12 @@ impl Window {
             size: size(self.snap_stroke(width), self.snap_stroke(height)),
         };
         let opacity = self.element_opacity();
-
+        let content_mask = self.snapped_content_mask();
         self.next_frame.scene.insert_primitive(Underline {
             order: 0,
             wave_thickness: self.wave_thickness(style.thickness),
             bounds,
-            content_mask: self.snapped_content_mask(),
+            content_mask,
             thickness: self.snap_stroke(style.thickness),
             color: style.color.unwrap_or_default().opacity(opacity),
             wavy: false.into(),
@@ -5738,7 +5885,7 @@ impl Window {
 
     /// Captures what painting glyphs needs from the window, so that painting a line computes
     /// it once rather than for every glyph.
-    pub(crate) fn glyph_paint_state(&self) -> GlyphPaintState {
+    pub(crate) fn glyph_paint_state(&mut self) -> GlyphPaintState {
         GlyphPaintState {
             content_mask: self.snapped_content_mask(),
             resolved_font: None,
@@ -11379,9 +11526,10 @@ mod tests {
             let scale = window.scale_factor();
             let original_mask = window.content_mask();
             let original_opacity = window.element_opacity();
-            let mask = ContentMask {
-                bounds: Bounds::from_corners(point(px(4.), px(10.)), point(px(16.), px(12.))),
-            };
+            let mask = ContentMask::new(Bounds::from_corners(
+                point(px(4.), px(10.)),
+                point(px(16.), px(12.)),
+            ));
             let style = UnderlineStyle {
                 thickness: px(2.),
                 color: Some(hsla(0.25, 0.5, 0.75, 0.5)),
@@ -11480,9 +11628,10 @@ mod tests {
     #[gpui::test]
     fn test_empty_content_masks_remain_empty_when_snapped(cx: &mut TestAppContext) {
         test_paint_at_scales(cx, |window| {
-            let viewport = ContentMask {
-                bounds: Bounds::from_corners(point(px(20.), px(20.)), point(px(100.), px(100.))),
-            };
+            let viewport = ContentMask::new(Bounds::from_corners(
+                point(px(20.), px(20.)),
+                point(px(100.), px(100.)),
+            ));
             for fraction in [0., 0.25, 0.5, 0.75] {
                 for bounds in [
                     Bounds::new(point(px(30.), px(120. + fraction)), size(px(40.), px(20.))),
@@ -11500,8 +11649,8 @@ mod tests {
                         size(px(20.), px(0.)),
                     ),
                 ] {
-                    window.with_content_mask(Some(viewport), |window| {
-                        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    window.with_content_mask(Some(viewport.clone()), |window| {
+                        window.with_content_mask(Some(ContentMask::new(bounds)), |window| {
                             assert!(window.content_mask().bounds.is_empty());
                             assert!(
                                 window.snapped_content_mask().bounds.is_empty(),
@@ -11527,7 +11676,7 @@ mod tests {
     fn test_nonempty_content_masks_keep_covering_fractional_edges(cx: &mut TestAppContext) {
         test_paint_at_scales(cx, |window| {
             let bounds = Bounds::new(point(px(30.25), px(40.25)), size(px(0.125), px(0.125)));
-            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            window.with_content_mask(Some(ContentMask::new(bounds)), |window| {
                 let snapped = window.snapped_content_mask().bounds;
                 let scale = window.scale_factor();
                 assert_eq!(snapped, window.cover_bounds(bounds));
@@ -11617,12 +11766,12 @@ mod tests {
             canvas(
                 |_, _, _| {},
                 move |_, _, window, _| {
-                    window.content_mask_stack.push(ContentMask {
-                        bounds: Bounds::from_corners(
+                    window
+                        .content_mask_stack
+                        .push(ContentMask::new(Bounds::from_corners(
                             point(px(-1000.), px(-1000.)),
                             point(px(1000.), px(1000.)),
-                        ),
-                    });
+                        )));
                     paint(window);
                     window.content_mask_stack.pop();
                 },
@@ -12736,5 +12885,133 @@ mod inspector_tests {
             }
         })
         .expect("closed inspector has no bookkeeping and no style overrides");
+    }
+}
+
+#[cfg(test)]
+mod rounded_clip_tests {
+    use super::*;
+    use crate::{TestAppContext, div};
+
+    #[test]
+    fn nested_content_masks_keep_every_original_corner() {
+        let outer = ContentMask::rounded(
+            Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.))),
+            Corners::all(px(30.)),
+        );
+        let inner = ContentMask::rounded(
+            Bounds::new(point(px(20.), px(0.)), size(px(100.), px(100.))),
+            Corners::all(px(10.)),
+        );
+        let mask = inner.intersect(&outer);
+        assert_eq!(mask.rounded_clips.len(), 2);
+        // Inside both rectangles, but outside the outer rounded corner.
+        assert!(!mask.contains(&point(px(99.), px(1.))));
+        // Inside the outer rounded shape, but outside the inner rounded corner.
+        assert!(!mask.contains(&point(px(21.), px(1.))));
+        assert!(mask.contains(&point(px(35.), px(5.))));
+        assert!(!mask.contains(&point(px(10.), px(50.))));
+        assert_ne!(mask, ContentMask::new(mask.bounds));
+    }
+
+    #[test]
+    fn content_masks_use_each_corners_own_radius() {
+        let mask = ContentMask::rounded(
+            Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.))),
+            Corners {
+                top_left: px(0.),
+                top_right: px(10.),
+                bottom_right: px(20.),
+                bottom_left: px(30.),
+            },
+        );
+        for (position, inside) in [
+            ((1., 1.), true),
+            ((99., 1.), false),
+            ((99., 99.), false),
+            ((1., 99.), false),
+            ((94., 6.), true),
+            ((94., 94.), true),
+            ((9., 91.), true),
+            ((50., 0.), true),
+            ((100., 50.), false),
+        ] {
+            let position = point(px(position.0), px(position.1));
+            assert_eq!(mask.contains(&position), inside, "{position:?}");
+        }
+        // Negative and oversized radii are clamped.
+        let mask = ContentMask::rounded(
+            Bounds::new(point(px(0.), px(0.)), size(px(10.), px(10.))),
+            Corners::all(px(-4.)),
+        );
+        assert!(mask.rounded_clips.is_empty());
+    }
+
+    #[gpui::test]
+    fn cached_views_keep_rounded_hitboxes_and_redraw_when_the_radius_changes(
+        cx: &mut TestAppContext,
+    ) {
+        struct Child(Rc<Cell<usize>>);
+        impl Render for Child {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.0.set(self.0.get() + 1);
+                div()
+                    .size_full()
+                    .bg(crate::rgb(0xff0000))
+                    .on_mouse_down(MouseButton::Left, |_, _, _| {})
+            }
+        }
+        struct Root {
+            radius: Pixels,
+            child: Entity<Child>,
+        }
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size(px(100.))
+                    .rounded(self.radius)
+                    .overflow_hidden()
+                    .child(
+                        AnyView::from(self.child.clone())
+                            .cached(crate::StyleRefinement::default().size(px(100.))),
+                    )
+            }
+        }
+        let renders = Rc::new(Cell::new(0));
+        let child = cx.new(|_| Child(renders.clone()));
+        let window = cx.add_window(|_, _| Root {
+            radius: px(30.),
+            child,
+        });
+        for (radius, expected_renders) in [(30., 1), (30., 1), (0., 2), (0., 2), (30., 3)] {
+            window
+                .update(cx, |root, _, cx| {
+                    root.radius = px(radius);
+                    cx.notify();
+                })
+                .unwrap();
+            cx.update_window(window.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                assert_eq!(renders.get(), expected_renders);
+                let frame = &window.rendered_frame;
+                assert!(!frame.hit_test(point(px(50.), px(50.))).ids.is_empty());
+                assert_eq!(
+                    frame.hit_test(point(px(1.), px(1.))).ids.is_empty(),
+                    radius != 0.
+                );
+                let scene = &frame.scene;
+                assert_eq!(scene.quads.len(), 1);
+                let mask = scene.quads[0].content_mask;
+                assert_eq!(mask.clip_count, u32::from(radius != 0.));
+                if radius != 0. {
+                    let clip = scene.rounded_clips[mask.clip_start as usize];
+                    assert_eq!(
+                        clip.corner_radii.top_left,
+                        ScaledPixels(radius * window.scale_factor())
+                    );
+                }
+            })
+            .unwrap();
+        }
     }
 }

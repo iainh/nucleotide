@@ -258,6 +258,10 @@ name = "shadow"
 path = "examples/shadow.rs"
 
 [[example]]
+name = "rounded_clip_validation"
+path = "examples/rounded_clip_validation.rs"
+
+[[example]]
 name = "svg"
 path = "examples/svg/svg.rs"
 

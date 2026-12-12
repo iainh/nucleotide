@@ -1809,7 +1809,7 @@ mod tests {
                 format!("{:?}", window.next_frame.scene.monochrome_sprites)
             };
             let mask = Bounds::new(point(px(0.), px(100.)), size(px(200.), px(30.)));
-            window.with_content_mask(Some(crate::ContentMask { bounds: mask }), |window| {
+            window.with_content_mask(Some(crate::ContentMask::new(mask)), |window| {
                 let mask = window.content_mask().bounds;
                 for y in [px(0.), px(200.)] {
                     let origin = point(px(4.), y);
