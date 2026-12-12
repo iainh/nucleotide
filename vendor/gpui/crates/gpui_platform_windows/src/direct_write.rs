@@ -352,7 +352,12 @@ impl DirectWriteTextSystem {
         let text_renderer = TextRendererWrapper::new(locale.clone());
 
         refresh_direct_write_system_settings();
-        let system_ui_font_name = get_system_ui_font_name();
+        let system_font_collection: IDWriteFontCollection1 = unsafe {
+            let mut result = None;
+            factory.GetSystemFontCollection(false, &mut result, false)?;
+            result.context("Failed to get system font collection")?
+        };
+        let system_ui_font_name = get_system_ui_font_name(&system_font_collection);
         let components = DirectWriteComponents {
             locale,
             factory,
@@ -360,14 +365,6 @@ impl DirectWriteTextSystem {
             builder,
             text_renderer,
             system_ui_font_name,
-        };
-
-        let system_font_collection = unsafe {
-            let mut result = None;
-            components
-                .factory
-                .GetSystemFontCollection(false, &mut result, false)?;
-            result.context("Failed to get system font collection")?
         };
         let custom_font_set = unsafe { components.builder.CreateFontSet()? };
         let custom_font_collection = unsafe {
@@ -2353,10 +2350,10 @@ fn get_system_font_smoothing() -> SystemFontSmoothing {
     }
 }
 
-fn get_system_ui_font_name() -> SharedString {
+fn get_system_ui_font_name(system_font_collection: &IDWriteFontCollection1) -> SharedString {
     unsafe {
         let mut info: LOGFONTW = std::mem::zeroed();
-        let font_family = if SystemParametersInfoW(
+        let mut font_family: SharedString = if SystemParametersInfoW(
             SPI_GETICONTITLELOGFONT,
             std::mem::size_of::<LOGFONTW>() as u32,
             Some(&mut info as *mut _ as _),
@@ -2372,6 +2369,19 @@ fn get_system_ui_font_name() -> SharedString {
             let font_name = String::from_utf16_lossy(&info.lfFaceName);
             font_name.trim_matches(char::from(0)).to_owned().into()
         };
+        // Windows 11 draws its own UI in Segoe UI Variable, but the system
+        // metrics still report Segoe UI. Its family for UI-sized text is "Text".
+        const SEGOE_UI_VARIABLE: &str = "Segoe UI Variable Text";
+        let mut index = 0;
+        let mut exists = BOOL(0);
+        if font_family == "Segoe UI"
+            && system_font_collection
+                .FindFamilyName(&HSTRING::from(SEGOE_UI_VARIABLE), &mut index, &mut exists)
+                .is_ok()
+            && exists.as_bool()
+        {
+            font_family = SEGOE_UI_VARIABLE.into();
+        }
         log::info!("Use {} as UI font.", font_family);
         font_family
     }
