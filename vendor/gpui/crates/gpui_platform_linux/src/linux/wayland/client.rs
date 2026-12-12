@@ -1163,11 +1163,13 @@ impl WaylandConnection {
                 move |event, _, _| match event {
                     XDPEvent::WindowAppearance(appearance) => {
                         if let Some(client) = client.0.upgrade() {
-                            let mut client = client.borrow_mut();
-
-                            client.common.borrow_mut().appearance = appearance;
-
-                            for window in client.windows.values_mut() {
+                            // Observers may repaint, which borrows the client again.
+                            let windows: Vec<_> = {
+                                let client = client.borrow();
+                                client.common.borrow_mut().appearance = appearance;
+                                client.windows.values().cloned().collect()
+                            };
+                            for mut window in windows {
                                 window.set_appearance(appearance);
                             }
                         }
