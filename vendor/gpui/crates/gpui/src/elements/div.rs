@@ -3144,7 +3144,8 @@ impl Interactivity {
                             && mouse_down.button == MouseButton::Left
                         {
                             *clicked_state.borrow_mut() = ElementClickedState::default();
-                            let cursor_offset = event.position - hitbox.origin;
+                            // Preserve the grab point, including movement before the drag threshold.
+                            let cursor_offset = mouse_down.position - hitbox.origin;
                             let drag = (listener.render)(
                                 listener.value.as_ref(),
                                 cursor_offset,
