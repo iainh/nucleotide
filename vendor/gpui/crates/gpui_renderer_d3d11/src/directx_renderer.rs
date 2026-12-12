@@ -55,7 +55,8 @@ use windows::{
                     DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_D32_FLOAT, DXGI_SAMPLE_DESC,
                 },
                 DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_PRESENT, DXGI_SCALING_NONE, DXGI_SCALING_STRETCH,
-                DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT,
+                DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
                 DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter1, IDXGIDevice, IDXGIFactory6,
                 IDXGISwapChain1,
             },
@@ -1532,11 +1533,37 @@ fn get_comp_device(dxgi_device: &IDXGIDevice) -> Result<IDCompositionDevice> {
     Ok(unsafe { DCompositionCreateDevice(dxgi_device)? })
 }
 
+/// Every frame clears and redraws the whole back buffer, so its previous
+/// contents are never needed. Flip-discard lets DXGI skip preserving them;
+/// flip-sequential is the fallback for systems that reject it.
+const SWAP_EFFECTS: [DXGI_SWAP_EFFECT; 2] = [
+    DXGI_SWAP_EFFECT_FLIP_DISCARD,
+    DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+];
+
 fn create_swap_chain_for_composition(
     dxgi_factory: &IDXGIFactory6,
     device: &ID3D11Device,
     width: u32,
     height: u32,
+) -> Result<IDXGISwapChain1> {
+    try_swap_effects(|swap_effect| {
+        create_swap_chain_for_composition_with_effect(
+            dxgi_factory,
+            device,
+            width,
+            height,
+            swap_effect,
+        )
+    })
+}
+
+fn create_swap_chain_for_composition_with_effect(
+    dxgi_factory: &IDXGIFactory6,
+    device: &ID3D11Device,
+    width: u32,
+    height: u32,
+    swap_effect: DXGI_SWAP_EFFECT,
 ) -> Result<IDXGISwapChain1> {
     let desc = DXGI_SWAP_CHAIN_DESC1 {
         Width: width,
@@ -1551,7 +1578,7 @@ fn create_swap_chain_for_composition(
         BufferCount: BUFFER_COUNT as u32,
         // Composition SwapChains only support the DXGI_SCALING_STRETCH Scaling.
         Scaling: DXGI_SCALING_STRETCH,
-        SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+        SwapEffect: swap_effect,
         AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
         Flags: 0,
     };
@@ -1564,6 +1591,33 @@ fn create_swap_chain(
     hwnd: HWND,
     width: u32,
     height: u32,
+) -> Result<IDXGISwapChain1> {
+    try_swap_effects(|swap_effect| {
+        create_swap_chain_with_effect(dxgi_factory, device, hwnd, width, height, swap_effect)
+    })
+}
+
+fn try_swap_effects(
+    mut create: impl FnMut(DXGI_SWAP_EFFECT) -> Result<IDXGISwapChain1>,
+) -> Result<IDXGISwapChain1> {
+    let mut result = Err(anyhow::anyhow!("no swap effect to try"));
+    for swap_effect in SWAP_EFFECTS {
+        result = create(swap_effect);
+        match &result {
+            Ok(_) => break,
+            Err(error) => log::debug!("Creating a {swap_effect:?} swap chain failed: {error}"),
+        }
+    }
+    result
+}
+
+fn create_swap_chain_with_effect(
+    dxgi_factory: &IDXGIFactory6,
+    device: &ID3D11Device,
+    hwnd: HWND,
+    width: u32,
+    height: u32,
+    swap_effect: DXGI_SWAP_EFFECT,
 ) -> Result<IDXGISwapChain1> {
     use windows::Win32::Graphics::Dxgi::DXGI_MWA_NO_ALT_ENTER;
 
@@ -1579,7 +1633,7 @@ fn create_swap_chain(
         BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
         BufferCount: BUFFER_COUNT as u32,
         Scaling: DXGI_SCALING_NONE,
-        SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+        SwapEffect: swap_effect,
         AlphaMode: DXGI_ALPHA_MODE_IGNORE,
         Flags: 0,
     };
