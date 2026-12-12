@@ -1727,7 +1727,10 @@ impl IDWritePixelSnapping_Impl for TextRenderer_Impl {
         &self,
         _clientdrawingcontext: *const ::core::ffi::c_void,
     ) -> windows::core::Result<BOOL> {
-        Ok(BOOL(0))
+        // This renderer only extracts shaped glyph runs from DirectWrite, it
+        // doesn't draw them. GPUI snaps glyphs to device pixels itself when it
+        // rasterizes and places them with the window's scale factor.
+        Ok(BOOL(1))
     }
 
     fn GetCurrentTransform(
