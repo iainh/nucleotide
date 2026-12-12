@@ -113,12 +113,21 @@ pub struct D3D11Renderer {
 
     width: u32,
     height: u32,
+    /// Path data gathered for upload, kept between frames to reuse its allocations.
+    path_scratch: PathScratch,
 
     /// Whether we want to skip drwaing due to device lost events.
     ///
     /// In that case we want to discard the first frame that we draw as we got reset in the middle of a frame
     /// meaning we lost all the allocated gpu textures and scene resources.
     skip_draws: bool,
+}
+
+#[derive(Default)]
+struct PathScratch {
+    paints: Vec<PathPaint>,
+    curves: Vec<PathCurve>,
+    tiles: Vec<PathTile>,
 }
 
 /// Direct3D objects
@@ -285,6 +294,7 @@ impl D3D11Renderer {
             invalidate_devices,
             width: 1,
             height: 1,
+            path_scratch: PathScratch::default(),
             skip_draws: false,
         })
     }
@@ -786,24 +796,29 @@ impl D3D11Renderer {
         }
 
         if !scene.paths.is_empty() {
-            let mut paints = Vec::with_capacity(scene.paths.len());
-            let mut curves = Vec::new();
-            let mut tiles = Vec::new();
+            let PathScratch {
+                paints,
+                curves,
+                tiles,
+            } = &mut self.path_scratch;
+            paints.clear();
+            curves.clear();
+            tiles.clear();
             for path in &scene.paths {
-                path.append_to(&mut paints, &mut curves, &mut tiles);
+                path.append_to(paints, curves, tiles);
             }
 
             self.pipelines.path_tile_pipeline.update_buffer(
                 &devices.device,
                 &devices.device_context,
-                &tiles,
+                tiles,
             )?;
             self.pipelines
                 .path_curves
-                .write(&devices.device, &devices.device_context, &curves)?;
+                .write(&devices.device, &devices.device_context, curves)?;
             self.pipelines
                 .path_paints
-                .write(&devices.device, &devices.device_context, &paints)?;
+                .write(&devices.device, &devices.device_context, paints)?;
             let buffers = [
                 self.pipelines.path_curves.view.clone(),
                 self.pipelines.path_paints.view.clone(),
