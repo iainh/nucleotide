@@ -108,6 +108,11 @@ impl WindowsWindowInner {
             WM_DISPLAYCHANGE => self.handle_display_change_msg(handle),
             WM_NCHITTEST => self.handle_hit_test_msg(handle, lparam),
             WM_THEMECHANGED => self.handle_theme_changed_msg(),
+            WM_DWMCOLORIZATIONCOLORCHANGED | WM_SYSCOLORCHANGE => {
+                self.handle_palette_changed();
+                // Keep the default handling, which notifies child controls.
+                None
+            }
             WM_PAINT => self.handle_paint_msg(handle),
             WM_CLOSE => self.handle_close_msg(),
             WM_DESTROY => self.handle_destroy_msg(),
@@ -1087,6 +1092,7 @@ impl WindowsWindowInner {
 
     fn handle_theme_changed_msg(&self) -> Option<isize> {
         self.state.window_theme.take();
+        self.handle_palette_changed();
         None
     }
 
@@ -1353,6 +1359,9 @@ impl WindowsWindowInner {
                 refresh_direct_write_system_settings();
                 self.draw_window(handle, true);
             }
+            if wparam.0 == SPI_SETHIGHCONTRAST.0 as usize {
+                self.handle_palette_changed();
+            }
         } else {
             self.handle_system_theme_changed(handle, lparam)?;
         };
@@ -1375,15 +1384,23 @@ impl WindowsWindowInner {
 
                 if new_appearance != self.state.appearance.get() {
                     self.state.appearance.set(new_appearance);
-                    let mut callback = self.state.callbacks.appearance_changed.take()?;
-
-                    callback();
-                    self.state.callbacks.appearance_changed.set(Some(callback));
                     configure_dwm_dark_mode(handle, new_appearance);
                 }
+                // Accent colour changes don't necessarily change light or dark mode.
+                self.handle_palette_changed();
             }
         }
         Some(0)
+    }
+
+    /// Reports a change to the system's colours, such as the accent colour or
+    /// a contrast theme, through the appearance observers so applications can
+    /// read the new colours.
+    fn handle_palette_changed(&self) {
+        if let Some(mut callback) = self.state.callbacks.appearance_changed.take() {
+            callback();
+            self.state.callbacks.appearance_changed.set(Some(callback));
+        }
     }
 
     fn handle_input_language_changed(&self) -> Option<isize> {
