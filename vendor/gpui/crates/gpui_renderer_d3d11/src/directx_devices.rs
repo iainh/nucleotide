@@ -15,7 +15,7 @@ use windows::Win32::{
         },
         Dxgi::{
             CreateDXGIFactory2, DXGI_CREATE_FACTORY_DEBUG, DXGI_CREATE_FACTORY_FLAGS,
-            IDXGIAdapter1, IDXGIFactory6,
+            DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IDXGIAdapter1, IDXGIFactory6,
         },
     },
 };
@@ -112,8 +112,24 @@ fn get_adapter(
     ID3D11DeviceContext,
     D3D_FEATURE_LEVEL,
 )> {
-    for adapter_index in 0.. {
-        let adapter: IDXGIAdapter1 = unsafe { dxgi_factory.EnumAdapters(adapter_index)?.cast()? };
+    // Prefer the high-performance GPU on hybrid systems, where plain
+    // enumeration usually lists the integrated GPU first. Fall back to the
+    // system order if the preference-ordered enumeration finds no usable GPU.
+    let preferred = (0..).map_while(|adapter_index| unsafe {
+        dxgi_factory
+            .EnumAdapterByGpuPreference::<IDXGIAdapter1>(
+                adapter_index,
+                DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+            )
+            .ok()
+    });
+    let system_order = (0..).map_while(|adapter_index| unsafe {
+        dxgi_factory
+            .EnumAdapters(adapter_index)
+            .ok()
+            .and_then(|adapter| adapter.cast::<IDXGIAdapter1>().ok())
+    });
+    for adapter in preferred.chain(system_order) {
         if let Ok(desc) = unsafe { adapter.GetDesc1() } {
             let gpu_name = String::from_utf16_lossy(&desc.Description)
                 .trim_matches(char::from(0))
@@ -136,7 +152,7 @@ fn get_adapter(
         }
     }
 
-    unreachable!()
+    anyhow::bail!("No GPU adapter supports Direct3D 11 with the required features")
 }
 
 #[inline]
