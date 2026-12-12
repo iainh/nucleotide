@@ -17,6 +17,8 @@ fn render_glyph_params_hash_agrees_with_equality_on_signed_zero() {
         font_id: FontId(0),
         glyph_id: GlyphId(0),
         font_size: px(0.0),
+        display_id: None,
+        text_rendering_generation: 0,
         subpixel_variant: point(0u8, 0u8),
         scale_factor: 0.0,
         is_emoji: false,

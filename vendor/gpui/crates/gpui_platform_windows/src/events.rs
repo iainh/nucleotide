@@ -1347,6 +1347,12 @@ impl WindowsWindowInner {
             // system settings may emit a window message which wants to take the refcell self.state, so drop it
 
             self.system_settings().update(wparam.0);
+            if text_rendering_setting_changed(wparam) {
+                // Glyphs carry the text rendering generation in their cache
+                // keys, so a forced redraw rasterizes them with the new settings.
+                refresh_direct_write_system_settings();
+                self.draw_window(handle, true);
+            }
         } else {
             self.handle_system_theme_changed(handle, lparam)?;
         };
@@ -1939,6 +1945,22 @@ fn should_use_ime_cursor_position(ctx: HIMC, cursor_pos: usize) -> bool {
 #[inline]
 fn is_virtual_key_pressed(vkey: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(vkey.0 as i32) < 0 }
+}
+
+/// Whether a `WM_SETTINGCHANGE` reports a change to how Windows smooths fonts.
+fn text_rendering_setting_changed(wparam: WPARAM) -> bool {
+    matches!(
+        SYSTEM_PARAMETERS_INFO_ACTION(wparam.0 as u32),
+        // Some tools broadcast the getter action instead of the setter.
+        SPI_GETFONTSMOOTHING
+            | SPI_SETFONTSMOOTHING
+            | SPI_GETFONTSMOOTHINGCONTRAST
+            | SPI_SETFONTSMOOTHINGCONTRAST
+            | SPI_GETFONTSMOOTHINGORIENTATION
+            | SPI_SETFONTSMOOTHINGORIENTATION
+            | SPI_GETFONTSMOOTHINGTYPE
+            | SPI_SETFONTSMOOTHINGTYPE
+    )
 }
 
 #[inline]

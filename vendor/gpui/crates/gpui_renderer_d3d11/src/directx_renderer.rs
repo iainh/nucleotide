@@ -288,6 +288,12 @@ impl D3D11Renderer {
         })
     }
 
+    /// Replaces the text rendering preferences used by the glyph shaders, for
+    /// example after the window moves to a monitor with different settings.
+    pub fn set_font_rendering_params(&mut self, font_rendering_params: FontRenderingParams) {
+        self.font_rendering_params = font_rendering_params;
+    }
+
     /// Returns the atlas used to store sprites for this renderer.
     pub fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
         self.atlas.clone()

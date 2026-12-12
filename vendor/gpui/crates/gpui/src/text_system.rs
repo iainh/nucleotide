@@ -15,8 +15,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Bounds, DevicePixels, Hsla, Pixels, PlatformTextSystem, Point, Result, SharedString, Size,
-    StrikethroughStyle, TextRenderingMode, UnderlineStyle, px,
+    Bounds, DevicePixels, DirectWriteTextRenderingParams, DisplayId, Hsla, Pixels,
+    PlatformTextSystem, Point, Result, SharedString, Size, StrikethroughStyle, TextRenderingMode,
+    UnderlineStyle, px,
 };
 use anyhow::Context as _;
 use core::fmt;
@@ -374,6 +375,17 @@ impl TextSystem {
         Ok(())
     }
 
+    /// Sets DirectWrite-specific text rendering parameters on Windows.
+    pub fn set_direct_write_text_rendering_params(
+        &self,
+        params: Option<DirectWriteTextRenderingParams>,
+    ) -> Result<()> {
+        self.platform_text_system
+            .set_direct_write_text_rendering_params(params)?;
+        self.raster_bounds.write().clear();
+        Ok(())
+    }
+
     /// Takes the receiver for missing-glyph reports.
     ///
     /// Only one receiver is available for each text system. Returns `None` when
@@ -638,6 +650,17 @@ impl TextSystem {
     ) -> TextRenderingMode {
         self.platform_text_system
             .recommended_rendering_mode(font_id, font_size)
+    }
+
+    /// Returns whether the platform's active rendering parameters for the given
+    /// display require grayscale text, even if the application requested
+    /// subpixel text.
+    pub(crate) fn should_force_grayscale_text_rendering(
+        &self,
+        display_id: Option<DisplayId>,
+    ) -> bool {
+        self.platform_text_system
+            .should_force_grayscale_text_rendering(display_id)
     }
 
     fn resolve_font_uncached(&self, font: &Font) -> FontId {
@@ -1288,6 +1311,11 @@ pub struct RenderGlyphParams {
     pub font_id: FontId,
     pub glyph_id: GlyphId,
     pub font_size: Pixels,
+    /// The display the glyph is rendered for. DirectWrite uses per-monitor
+    /// rendering parameters, so the same glyph can rasterize differently.
+    pub display_id: Option<DisplayId>,
+    /// See [`PlatformWindow::text_rendering_generation`](crate::PlatformWindow::text_rendering_generation).
+    pub text_rendering_generation: u64,
     pub subpixel_variant: Point<u8>,
     pub scale_factor: f32,
     pub is_emoji: bool,
@@ -1303,6 +1331,8 @@ impl Hash for RenderGlyphParams {
             font_id,
             glyph_id,
             font_size,
+            display_id,
+            text_rendering_generation,
             subpixel_variant,
             scale_factor,
             is_emoji,
@@ -1312,6 +1342,8 @@ impl Hash for RenderGlyphParams {
         font_id.0.hash(state);
         glyph_id.0.hash(state);
         font_size.hash(state);
+        display_id.hash(state);
+        text_rendering_generation.hash(state);
         subpixel_variant.hash(state);
         canonical_float_bits(*scale_factor).hash(state);
         is_emoji.hash(state);

@@ -79,6 +79,9 @@ pub struct WindowsWindowState {
     /// and when a forced render was requested while another draw was in
     /// progress and had to be deferred.
     pub force_render_pending: Cell<bool>,
+    /// The text rendering generation and monitor the renderer's font
+    /// parameters were resolved for.
+    font_params_key: Cell<Option<(u64, usize)>>,
 
     pub click_state: ClickState,
     pub current_cursor: Cell<Option<HCURSOR>>,
@@ -154,9 +157,11 @@ impl WindowsWindowState {
             size: restore_bounds.size.to_pixels(scale_factor),
         };
         let restore_from_minimized = None;
-        let font_params = system_font_rendering_params();
+        let font_params = font_rendering_params(Some(display.handle));
         #[cfg(feature = "d3d11")]
-        let font_params = font_params.into();
+        let font_params = (&font_params).into();
+        #[cfg(not(feature = "d3d11"))]
+        let font_params = &font_params;
         let mut renderer = graphics.create_renderer(hwnd, font_params)?;
         renderer.resize(client_bounds.size);
         let callbacks = Callbacks::default();
@@ -194,6 +199,10 @@ impl WindowsWindowState {
             last_visibility: Cell::new(None),
             renderer: RefCell::new(renderer),
             force_render_pending: Cell::new(false),
+            font_params_key: Cell::new(Some((
+                text_rendering_generation(),
+                display.handle.0 as usize,
+            ))),
             click_state,
             current_cursor: Cell::new(current_cursor),
             cursor_visible,
@@ -208,6 +217,19 @@ impl WindowsWindowState {
             mouse_position: Cell::new(Point::default()),
             pending_external_drag: RefCell::new(None),
         })
+    }
+
+    /// Gives the renderer the font parameters of the window's monitor when
+    /// the monitor or the DirectWrite rendering settings changed.
+    #[cfg(feature = "d3d11")]
+    fn update_font_rendering_params(&self) {
+        let monitor = self.display.get().handle;
+        let key = Some((text_rendering_generation(), monitor.0 as usize));
+        if self.font_params_key.replace(key) != key {
+            self.renderer
+                .borrow_mut()
+                .set_font_rendering_params((&font_rendering_params(Some(monitor))).into());
+        }
     }
 
     #[inline]
@@ -939,6 +961,10 @@ impl PlatformWindow for WindowsWindow {
         true
     }
 
+    fn text_rendering_generation(&self) -> u64 {
+        text_rendering_generation()
+    }
+
     fn set_title(&mut self, title: &str) {
         unsafe { SetWindowTextW(self.inner.hwnd, &HSTRING::from(title)) }
             .inspect_err(|e| log::error!("Set title failed: {e}"))
@@ -1080,6 +1106,8 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn draw(&self, scene: &Scene) {
+        #[cfg(feature = "d3d11")]
+        self.state.update_font_rendering_params();
         self.state
             .renderer
             .borrow_mut()

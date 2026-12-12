@@ -2102,6 +2102,24 @@ impl App {
         self.text_rendering_mode.set(mode);
     }
 
+    /// Sets DirectWrite text rendering parameters on Windows.
+    ///
+    /// Passing `None` resets all DirectWrite-specific overrides. Other
+    /// platforms ignore these settings.
+    pub fn set_direct_write_text_rendering_params(
+        &mut self,
+        params: Option<crate::DirectWriteTextRenderingParams>,
+    ) -> Result<()> {
+        self.text_system
+            .set_direct_write_text_rendering_params(params)?;
+
+        for window in self.windows.values_mut().flatten() {
+            window.clear_glyph_atlas();
+        }
+
+        Ok(())
+    }
+
     /// Returns the current text rendering mode for the application.
     pub fn text_rendering_mode(&self) -> TextRenderingMode {
         self.text_rendering_mode.get()

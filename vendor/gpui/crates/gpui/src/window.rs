@@ -3196,6 +3196,14 @@ impl Window {
         }
     }
 
+    /// Drops every rasterized glyph from the sprite atlas and schedules a
+    /// redraw, so text is rasterized again with the current settings.
+    pub(crate) fn clear_glyph_atlas(&mut self) {
+        self.sprite_atlas
+            .remove_where(&mut |key| matches!(key, AtlasKey::Glyph(_)));
+        self.refresh();
+    }
+
     /// Close this window.
     pub fn remove_window(&mut self) {
         self.removed = true;
@@ -5909,6 +5917,9 @@ impl Window {
         if state.resolved_font != Some((font_id, font_size)) {
             state.resolved_font = Some((font_id, font_size));
             state.subpixel_rendering = self.can_use_subpixel_rendering
+                && !self
+                    .text_system()
+                    .should_force_grayscale_text_rendering(self.display_id)
                 && match self.text_rendering_mode.get() {
                     TextRenderingMode::PlatformDefault => self
                         .text_system()
@@ -5934,6 +5945,8 @@ impl Window {
             font_id,
             glyph_id,
             font_size,
+            display_id: self.display_id,
+            text_rendering_generation: self.platform_window.text_rendering_generation(),
             subpixel_variant,
             scale_factor,
             is_emoji: false,
@@ -6011,6 +6024,8 @@ impl Window {
             font_id,
             glyph_id,
             font_size,
+            display_id: self.display_id,
+            text_rendering_generation: self.platform_window.text_rendering_generation(),
             subpixel_variant: Default::default(),
             scale_factor,
             is_emoji: true,
@@ -10034,6 +10049,8 @@ mod tests {
             font_id: FontId(1),
             glyph_id: GlyphId(42),
             font_size: px(14.),
+            display_id: None,
+            text_rendering_generation: 0,
             subpixel_variant: Point::default(),
             scale_factor: 2.0,
             is_emoji: false,
@@ -12494,6 +12511,8 @@ mod tests {
             font_id: FontId(0),
             glyph_id: GlyphId(1),
             font_size: px(14.),
+            display_id: None,
+            text_rendering_generation: 0,
             subpixel_variant: Point::default(),
             scale_factor: initial_scale,
             is_emoji: false,

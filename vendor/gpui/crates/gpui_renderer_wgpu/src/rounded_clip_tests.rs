@@ -42,6 +42,8 @@ fn glyph_tile(renderer: &WgpuHeadlessRenderer, subpixel: bool, emoji: bool) -> A
         font_id: FontId(0),
         glyph_id: GlyphId(u32::from(subpixel) + 2 * u32::from(emoji)),
         font_size: px(64.),
+        display_id: None,
+        text_rendering_generation: 0,
         subpixel_variant: point(0, 0),
         scale_factor: 1.,
         is_emoji: emoji,

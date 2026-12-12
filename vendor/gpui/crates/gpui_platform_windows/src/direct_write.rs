@@ -2,7 +2,10 @@ use std::{
     borrow::Cow,
     ffi::{c_uint, c_void},
     mem::ManuallyDrop,
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicU8, AtomicU64, Ordering},
+    },
 };
 
 use anyhow::{Context, Result};
@@ -13,7 +16,10 @@ use windows::{
     Win32::{
         Foundation::*,
         Globalization::GetUserDefaultLocaleName,
-        Graphics::{DirectWrite::*, Gdi::LOGFONTW},
+        Graphics::{
+            DirectWrite::*,
+            Gdi::{HMONITOR, LOGFONTW},
+        },
         System::SystemServices::LOCALE_NAME_MAX_LENGTH,
         UI::WindowsAndMessaging::*,
     },
@@ -23,6 +29,7 @@ use windows_numerics::Vector2;
 
 use gpui::*;
 
+#[derive(Clone, Copy)]
 pub(crate) struct FontRenderingParams {
     gamma_ratios: [f32; 4],
     grayscale_enhanced_contrast: f32,
@@ -50,22 +57,236 @@ impl From<&FontRenderingParams> for gpui_renderer_d3d11::FontRenderingParams {
     }
 }
 
-/// Returns the process-wide snapshot of DirectWrite's default rendering parameters.
-pub(crate) fn system_font_rendering_params() -> &'static FontRenderingParams {
-    static PARAMS: OnceLock<FontRenderingParams> = OnceLock::new();
-    PARAMS.get_or_init(|| unsafe {
-        let factory: IDWriteFactory5 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
-        let params: IDWriteRenderingParams1 =
-            factory.CreateRenderingParams().unwrap().cast().unwrap();
-        FontRenderingParams {
-            gamma_ratios: gpui::get_gamma_correction_ratios(params.GetGamma()),
-            grayscale_enhanced_contrast: params.GetGrayscaleEnhancedContrast(),
-            #[cfg(feature = "d3d11")]
-            subpixel_enhanced_contrast: params.GetEnhancedContrast(),
-            #[cfg(feature = "d3d11")]
-            is_bgr: params.GetPixelGeometry() == DWRITE_PIXEL_GEOMETRY_BGR,
+/// Application overrides set through `App::set_direct_write_text_rendering_params`.
+static DIRECT_WRITE_TEXT_RENDERING_PARAMS: RwLock<Option<DirectWriteTextRenderingParams>> =
+    RwLock::new(None);
+/// The user's font smoothing setting, refreshed when Windows reports a change.
+static SYSTEM_FONT_SMOOTHING_MODE: AtomicU8 = AtomicU8::new(FontSmoothingMode::ClearType as u8);
+/// Bumped whenever the effective rendering parameters may have changed.
+static TEXT_RENDERING_GENERATION: AtomicU64 = AtomicU64::new(0);
+/// Resolved rendering parameters, keyed by monitor handle.
+static RESOLVED_RENDERING_PARAMS: LazyLock<
+    RwLock<FxHashMap<Option<usize>, ResolvedRenderingParams>>,
+> = LazyLock::new(Default::default);
+
+/// Returns a value that changes whenever the effective DirectWrite rendering
+/// parameters may have changed, so glyphs rasterized earlier are not reused.
+pub(crate) fn text_rendering_generation() -> u64 {
+    TEXT_RENDERING_GENERATION.load(Ordering::Acquire)
+}
+
+fn invalidate_rendering_params() {
+    RESOLVED_RENDERING_PARAMS.write().clear();
+    TEXT_RENDERING_GENERATION.fetch_add(1, Ordering::AcqRel);
+}
+
+fn set_direct_write_text_rendering_params(params: Option<DirectWriteTextRenderingParams>) {
+    *DIRECT_WRITE_TEXT_RENDERING_PARAMS.write() = params;
+    invalidate_rendering_params();
+}
+
+/// Re-reads the system font smoothing settings and discards rendering
+/// parameters resolved from the previous ones.
+pub(crate) fn refresh_direct_write_system_settings() {
+    SYSTEM_FONT_SMOOTHING_MODE.store(get_system_font_smoothing().mode() as u8, Ordering::Release);
+    invalidate_rendering_params();
+}
+
+fn system_font_smoothing_mode() -> FontSmoothingMode {
+    match SYSTEM_FONT_SMOOTHING_MODE.load(Ordering::Acquire) {
+        value if value == FontSmoothingMode::Aliased as u8 => FontSmoothingMode::Aliased,
+        value if value == FontSmoothingMode::Grayscale as u8 => FontSmoothingMode::Grayscale,
+        _ => FontSmoothingMode::ClearType,
+    }
+}
+
+fn monitor_from_display_id(display_id: Option<DisplayId>) -> Option<HMONITOR> {
+    display_id
+        .map(|display_id| HMONITOR(u64::from(display_id) as _))
+        .filter(|monitor| !monitor.is_invalid())
+}
+
+/// Returns the shader font parameters for text shown on `monitor`.
+pub(crate) fn font_rendering_params(monitor: Option<HMONITOR>) -> FontRenderingParams {
+    rendering_params_for_monitor(monitor)
+        .context("resolving DirectWrite rendering parameters")
+        .log_err()
+        .unwrap_or_default()
+        .font_rendering_params()
+}
+
+/// DirectWrite rendering parameters for one monitor, with the application's
+/// overrides applied over the monitor's defaults.
+#[derive(Clone, Copy)]
+struct ResolvedRenderingParams {
+    gamma: f32,
+    enhanced_contrast: f32,
+    grayscale_enhanced_contrast: f32,
+    clear_type_level: f32,
+    pixel_geometry: DWRITE_PIXEL_GEOMETRY,
+    rendering_mode: DWRITE_RENDERING_MODE1,
+}
+
+impl Default for ResolvedRenderingParams {
+    /// DirectWrite's documented defaults, used only if the system's can't be read.
+    fn default() -> Self {
+        Self {
+            gamma: 1.8,
+            enhanced_contrast: 0.5,
+            grayscale_enhanced_contrast: 1.0,
+            clear_type_level: 1.0,
+            pixel_geometry: DWRITE_PIXEL_GEOMETRY_RGB,
+            rendering_mode: DWRITE_RENDERING_MODE1_DEFAULT,
         }
-    })
+    }
+}
+
+impl ResolvedRenderingParams {
+    fn resolve(monitor: Option<HMONITOR>) -> Result<Self> {
+        let params = *DIRECT_WRITE_TEXT_RENDERING_PARAMS.read();
+        let factory: IDWriteFactory5 = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+        // Displays can differ in pixel geometry and ClearType level, so prefer
+        // the monitor's own defaults.
+        let defaults: IDWriteRenderingParams1 = unsafe {
+            match monitor.and_then(|monitor| factory.CreateMonitorRenderingParams(monitor).ok()) {
+                Some(params) => params.cast()?,
+                None => factory.CreateRenderingParams()?.cast()?,
+            }
+        };
+        let rendering_mode = match params.and_then(|params| params.rendering_mode) {
+            Some(rendering_mode) => direct_write_rendering_mode(rendering_mode),
+            // Turning font smoothing off is documented as aliased text, rather
+            // than grayscale antialiasing.
+            None if system_font_smoothing_mode() == FontSmoothingMode::Aliased => {
+                DWRITE_RENDERING_MODE1_ALIASED
+            }
+            None => direct_write_rendering_mode1(unsafe { defaults.GetRenderingMode() }),
+        };
+        unsafe {
+            Ok(Self {
+                gamma: params
+                    .and_then(|params| params.gamma)
+                    .unwrap_or_else(|| defaults.GetGamma()),
+                enhanced_contrast: params
+                    .and_then(|params| params.enhanced_contrast)
+                    .unwrap_or_else(|| defaults.GetEnhancedContrast()),
+                grayscale_enhanced_contrast: params
+                    .and_then(|params| params.enhanced_contrast)
+                    .unwrap_or_else(|| defaults.GetGrayscaleEnhancedContrast()),
+                clear_type_level: params
+                    .and_then(|params| params.clear_type_level)
+                    .unwrap_or_else(|| defaults.GetClearTypeLevel()),
+                pixel_geometry: params
+                    .and_then(|params| params.pixel_geometry)
+                    .map(direct_write_pixel_geometry)
+                    .unwrap_or_else(|| defaults.GetPixelGeometry()),
+                rendering_mode,
+            })
+        }
+    }
+
+    /// Creates a DirectWrite rendering parameters object with these values.
+    ///
+    /// `IDWriteFactory3::CreateCustomRenderingParams` accepts the default
+    /// rendering and grid-fit modes as automatic choices, and rejects values
+    /// outside their documented ranges, so this also validates overrides.
+    fn create(&self, factory: &IDWriteFactory5) -> Result<IDWriteRenderingParams3> {
+        Ok(unsafe {
+            factory.CreateCustomRenderingParams(
+                self.gamma,
+                self.enhanced_contrast,
+                self.grayscale_enhanced_contrast,
+                self.clear_type_level,
+                self.pixel_geometry,
+                self.rendering_mode,
+                DWRITE_GRID_FIT_MODE_DEFAULT,
+            )?
+        })
+    }
+
+    /// The GDI rendering modes have matching measuring modes; every other mode
+    /// measures naturally.
+    fn measuring_mode(&self) -> DWRITE_MEASURING_MODE {
+        match self.rendering_mode {
+            DWRITE_RENDERING_MODE1_GDI_CLASSIC => DWRITE_MEASURING_MODE_GDI_CLASSIC,
+            DWRITE_RENDERING_MODE1_GDI_NATURAL => DWRITE_MEASURING_MODE_GDI_NATURAL,
+            _ => DWRITE_MEASURING_MODE_NATURAL,
+        }
+    }
+
+    /// Whether these parameters cannot produce subpixel coverage: aliased
+    /// rendering does no antialiasing, flat pixel geometry has no subpixel
+    /// stripes to target, and a ClearType level of zero disables ClearType.
+    fn requires_grayscale(&self) -> bool {
+        self.pixel_geometry == DWRITE_PIXEL_GEOMETRY_FLAT
+            || self.clear_type_level <= 0.0
+            || self.rendering_mode == DWRITE_RENDERING_MODE1_ALIASED
+    }
+
+    fn font_rendering_params(&self) -> FontRenderingParams {
+        FontRenderingParams {
+            gamma_ratios: gpui::get_gamma_correction_ratios(self.gamma),
+            grayscale_enhanced_contrast: self.grayscale_enhanced_contrast,
+            #[cfg(feature = "d3d11")]
+            subpixel_enhanced_contrast: self.enhanced_contrast,
+            #[cfg(feature = "d3d11")]
+            is_bgr: self.pixel_geometry == DWRITE_PIXEL_GEOMETRY_BGR,
+        }
+    }
+}
+
+fn rendering_params_for_monitor(monitor: Option<HMONITOR>) -> Result<ResolvedRenderingParams> {
+    let key = monitor.map(|monitor| monitor.0 as usize);
+    if let Some(params) = RESOLVED_RENDERING_PARAMS.read().get(&key) {
+        return Ok(*params);
+    }
+    let params = ResolvedRenderingParams::resolve(monitor)?;
+    RESOLVED_RENDERING_PARAMS.write().insert(key, params);
+    Ok(params)
+}
+
+/// Whether the application's overrides rule out subpixel text on every monitor.
+fn overrides_require_grayscale() -> bool {
+    DIRECT_WRITE_TEXT_RENDERING_PARAMS
+        .read()
+        .is_some_and(|params| {
+            params.rendering_mode == Some(DirectWriteRenderingMode::Aliased)
+                || params.pixel_geometry == Some(DirectWritePixelGeometry::Flat)
+                || params
+                    .clear_type_level
+                    .is_some_and(|clear_type_level| clear_type_level <= 0.0)
+        })
+}
+
+fn direct_write_pixel_geometry(pixel_geometry: DirectWritePixelGeometry) -> DWRITE_PIXEL_GEOMETRY {
+    match pixel_geometry {
+        DirectWritePixelGeometry::Flat => DWRITE_PIXEL_GEOMETRY_FLAT,
+        DirectWritePixelGeometry::Rgb => DWRITE_PIXEL_GEOMETRY_RGB,
+        DirectWritePixelGeometry::Bgr => DWRITE_PIXEL_GEOMETRY_BGR,
+    }
+}
+
+fn direct_write_rendering_mode(rendering_mode: DirectWriteRenderingMode) -> DWRITE_RENDERING_MODE1 {
+    match rendering_mode {
+        DirectWriteRenderingMode::Default => DWRITE_RENDERING_MODE1_DEFAULT,
+        DirectWriteRenderingMode::Aliased => DWRITE_RENDERING_MODE1_ALIASED,
+        DirectWriteRenderingMode::GdiClassic => DWRITE_RENDERING_MODE1_GDI_CLASSIC,
+        DirectWriteRenderingMode::GdiNatural => DWRITE_RENDERING_MODE1_GDI_NATURAL,
+        DirectWriteRenderingMode::Natural => DWRITE_RENDERING_MODE1_NATURAL,
+        DirectWriteRenderingMode::NaturalSymmetric => DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC,
+    }
+}
+
+fn direct_write_rendering_mode1(rendering_mode: DWRITE_RENDERING_MODE) -> DWRITE_RENDERING_MODE1 {
+    match rendering_mode {
+        DWRITE_RENDERING_MODE_ALIASED => DWRITE_RENDERING_MODE1_ALIASED,
+        DWRITE_RENDERING_MODE_GDI_CLASSIC => DWRITE_RENDERING_MODE1_GDI_CLASSIC,
+        DWRITE_RENDERING_MODE_GDI_NATURAL => DWRITE_RENDERING_MODE1_GDI_NATURAL,
+        DWRITE_RENDERING_MODE_NATURAL => DWRITE_RENDERING_MODE1_NATURAL,
+        DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC => DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC,
+        DWRITE_RENDERING_MODE_OUTLINE => DWRITE_RENDERING_MODE1_OUTLINE,
+        _ => DWRITE_RENDERING_MODE1_DEFAULT,
+    }
 }
 
 #[derive(Debug)]
@@ -90,7 +311,6 @@ struct DirectWriteComponents {
     builder: IDWriteFontSetBuilder1,
     text_renderer: TextRendererWrapper,
     system_ui_font_name: SharedString,
-    system_subpixel_rendering: bool,
 }
 
 impl Drop for DirectWriteComponents {
@@ -131,7 +351,7 @@ impl DirectWriteTextSystem {
         let locale = HSTRING::from_wide(&locale);
         let text_renderer = TextRendererWrapper::new(locale.clone());
 
-        let system_subpixel_rendering = get_system_subpixel_rendering();
+        refresh_direct_write_system_settings();
         let system_ui_font_name = get_system_ui_font_name();
         let components = DirectWriteComponents {
             locale,
@@ -140,7 +360,6 @@ impl DirectWriteTextSystem {
             builder,
             text_renderer,
             system_ui_font_name,
-            system_subpixel_rendering,
         };
 
         let system_font_collection = unsafe {
@@ -179,6 +398,23 @@ impl DirectWriteTextSystem {
 impl PlatformTextSystem for DirectWriteTextSystem {
     fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
         self.state.write().add_fonts(&self.components, fonts)
+    }
+
+    fn set_direct_write_text_rendering_params(
+        &self,
+        params: Option<DirectWriteTextRenderingParams>,
+    ) -> Result<()> {
+        let previous = *DIRECT_WRITE_TEXT_RENDERING_PARAMS.read();
+        set_direct_write_text_rendering_params(params);
+        // DirectWrite rejects out-of-range values, so restore the previous
+        // overrides if the new ones can't be used.
+        if let Err(error) = ResolvedRenderingParams::resolve(None)
+            .and_then(|resolved| resolved.create(&self.components.factory))
+        {
+            set_direct_write_text_rendering_params(previous);
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn all_font_names(&self) -> Vec<String> {
@@ -251,11 +487,18 @@ impl PlatformTextSystem for DirectWriteTextSystem {
         _font_id: FontId,
         _font_size: Pixels,
     ) -> TextRenderingMode {
-        if self.components.system_subpixel_rendering {
-            TextRenderingMode::Subpixel
-        } else {
-            TextRenderingMode::Grayscale
+        match system_font_smoothing_mode() {
+            FontSmoothingMode::ClearType => TextRenderingMode::Subpixel,
+            FontSmoothingMode::Aliased | FontSmoothingMode::Grayscale => {
+                TextRenderingMode::Grayscale
+            }
         }
+    }
+
+    fn should_force_grayscale_text_rendering(&self, display_id: Option<DisplayId>) -> bool {
+        overrides_require_grayscale()
+            || rendering_params_for_monitor(monitor_from_display_id(display_id))
+                .is_ok_and(|params| params.requires_grayscale())
     }
 }
 
@@ -840,14 +1083,26 @@ impl DirectWriteState {
         f(&glyph_run, baseline_origin)
     }
 
+    /// Resolves the rendering and grid-fit modes for a glyph from the
+    /// rendering parameters of the monitor it is drawn on.
     fn rendering_mode(
         &self,
+        components: &DirectWriteComponents,
         params: &RenderGlyphParams,
-    ) -> Result<(DWRITE_RENDERING_MODE1, DWRITE_GRID_FIT_MODE)> {
+    ) -> Result<(
+        DWRITE_RENDERING_MODE1,
+        DWRITE_GRID_FIT_MODE,
+        DWRITE_MEASURING_MODE,
+    )> {
+        let resolved = rendering_params_for_monitor(monitor_from_display_id(params.display_id))?;
+        let rendering_params = resolved.create(&components.factory)?;
+        let measuring_mode = resolved.measuring_mode();
         let font = &self.fonts[params.font_id.0];
         let mut rendering_mode = DWRITE_RENDERING_MODE1::default();
         let mut grid_fit_mode = DWRITE_GRID_FIT_MODE::default();
         unsafe {
+            // Passing the rendering parameters lets an overridden rendering
+            // mode win, and returns a grid-fit mode compatible with it.
             font.font_face.GetRecommendedRenderingMode(
                 params.font_size.as_f32() * params.scale_factor,
                 96.0,
@@ -855,43 +1110,69 @@ impl DirectWriteState {
                 None,
                 false,
                 DWRITE_OUTLINE_THRESHOLD_ANTIALIASED,
-                DWRITE_MEASURING_MODE_NATURAL,
-                None,
+                measuring_mode,
+                &rendering_params,
                 &mut rendering_mode,
                 &mut grid_fit_mode,
             )?;
         }
         // We rasterize into bitmaps, which outline rendering can't produce.
         let rendering_mode = match rendering_mode {
-            DWRITE_RENDERING_MODE1_OUTLINE => DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC,
+            DWRITE_RENDERING_MODE1_DEFAULT | DWRITE_RENDERING_MODE1_OUTLINE => {
+                DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC
+            }
             mode => mode,
         };
-        Ok((rendering_mode, grid_fit_mode))
+        // `CreateGlyphRunAnalysis` requires an explicit grid-fit mode.
+        let grid_fit_mode = match grid_fit_mode {
+            DWRITE_GRID_FIT_MODE_DEFAULT => match rendering_mode {
+                DWRITE_RENDERING_MODE1_ALIASED
+                | DWRITE_RENDERING_MODE1_GDI_CLASSIC
+                | DWRITE_RENDERING_MODE1_GDI_NATURAL => DWRITE_GRID_FIT_MODE_ENABLED,
+                _ => DWRITE_GRID_FIT_MODE_DISABLED,
+            },
+            mode => mode,
+        };
+        Ok((rendering_mode, grid_fit_mode, measuring_mode))
     }
 
+    /// Returns the glyph's analysis and the texture type its coverage must be
+    /// read as. Aliased rendering, or overrides that rule out ClearType,
+    /// produce grayscale coverage even for subpixel glyphs.
     fn glyph_analysis(
         &self,
         components: &DirectWriteComponents,
         params: &RenderGlyphParams,
-    ) -> Result<IDWriteGlyphRunAnalysis> {
-        let (rendering_mode, grid_fit_mode) = self.rendering_mode(params)?;
-        let antialias_mode = if params.subpixel_rendering {
-            DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE
+    ) -> Result<(IDWriteGlyphRunAnalysis, DWRITE_TEXTURE_TYPE)> {
+        let (rendering_mode, grid_fit_mode, measuring_mode) =
+            self.rendering_mode(components, params)?;
+        let cleartype = params.subpixel_rendering
+            && rendering_mode != DWRITE_RENDERING_MODE1_ALIASED
+            && !overrides_require_grayscale();
+        let (antialias_mode, texture_type) = if cleartype {
+            (
+                DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE,
+                DWRITE_TEXTURE_CLEARTYPE_3x1,
+            )
         } else {
-            DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE
+            (
+                DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+                DWRITE_TEXTURE_ALIASED_1x1,
+            )
         };
-        self.with_glyph_run(params, |glyph_run, origin| unsafe {
-            Ok(components.factory.CreateGlyphRunAnalysis(
+        let analysis = self.with_glyph_run(params, |glyph_run, origin| unsafe {
+            components.factory.CreateGlyphRunAnalysis(
                 glyph_run,
                 None,
                 rendering_mode,
-                DWRITE_MEASURING_MODE_NATURAL,
+                measuring_mode,
                 grid_fit_mode,
                 antialias_mode,
                 origin.X,
                 origin.Y,
-            )?)
-        })
+            )
+        })?;
+        Ok((analysis, texture_type))
     }
 
     fn color_layers(
@@ -899,7 +1180,7 @@ impl DirectWriteState {
         components: &DirectWriteComponents,
         params: &RenderGlyphParams,
     ) -> Result<Vec<ColorLayer>> {
-        let (rendering_mode, grid_fit_mode) = self.rendering_mode(params)?;
+        let (rendering_mode, grid_fit_mode, _) = self.rendering_mode(components, params)?;
         self.with_glyph_run(params, |glyph_run, origin| {
             // todo: support formats other than COLR
             let color_runs = match unsafe {
@@ -965,19 +1246,19 @@ impl DirectWriteState {
         } else {
             Vec::new()
         };
-        let analyses: SmallVec<[IDWriteGlyphRunAnalysis; 1]> = if color_layers.is_empty() {
-            smallvec::smallvec![self.glyph_analysis(components, params)?]
-        } else {
-            color_layers
-                .into_iter()
-                .map(|layer| layer.analysis)
-                .collect()
-        };
-        let texture_type = if params.subpixel_rendering {
-            DWRITE_TEXTURE_CLEARTYPE_3x1
-        } else {
-            DWRITE_TEXTURE_ALIASED_1x1
-        };
+        let (analyses, texture_type): (SmallVec<[IDWriteGlyphRunAnalysis; 1]>, _) =
+            if color_layers.is_empty() {
+                let (analysis, texture_type) = self.glyph_analysis(components, params)?;
+                (smallvec::smallvec![analysis], texture_type)
+            } else {
+                (
+                    color_layers
+                        .into_iter()
+                        .map(|layer| layer.analysis)
+                        .collect(),
+                    DWRITE_TEXTURE_ALIASED_1x1,
+                )
+            };
 
         let mut union: Option<Bounds<DevicePixels>> = None;
         for analysis in analyses {
@@ -1039,8 +1320,8 @@ impl DirectWriteState {
         params: &RenderGlyphParams,
         glyph_bounds: Bounds<DevicePixels>,
     ) -> Result<Vec<u8>> {
-        let glyph_analysis = self.glyph_analysis(components, params)?;
-        if !params.subpixel_rendering {
+        let (glyph_analysis, texture_type) = self.glyph_analysis(components, params)?;
+        if texture_type == DWRITE_TEXTURE_ALIASED_1x1 {
             let mut bitmap_data =
                 vec![0u8; glyph_bounds.size.width.0 as usize * glyph_bounds.size.height.0 as usize];
             unsafe {
@@ -1056,6 +1337,14 @@ impl DirectWriteState {
                 )?;
             }
 
+            // A subpixel atlas tile holds four bytes per pixel, so spread
+            // grayscale coverage over the color channels.
+            if params.subpixel_rendering {
+                return Ok(bitmap_data
+                    .into_iter()
+                    .flat_map(|pixel| [pixel, pixel, pixel, 0])
+                    .collect());
+            }
             return Ok(bitmap_data);
         }
 
@@ -1107,7 +1396,7 @@ impl DirectWriteState {
         let layers = self.color_layers(components, params)?;
         anyhow::ensure!(!layers.is_empty(), "the glyph has no color layers");
         let mut bitmap = ColorGlyphBitmap::new(glyph_bounds.size);
-        let rendering_params = system_font_rendering_params();
+        let rendering_params = font_rendering_params(monitor_from_display_id(params.display_id));
         let mut coverage = Vec::new();
         for layer in layers {
             let layer_bounds = unsafe {
@@ -1141,7 +1430,7 @@ impl DirectWriteState {
                     layer_size,
                 ),
                 &coverage,
-                rendering_params,
+                &rendering_params,
             );
         }
         Ok(bitmap.into_straight_bgra())
@@ -2007,20 +2296,60 @@ fn get_name(string: IDWriteLocalizedStrings, locale: &HSTRING) -> Result<String>
     Ok(String::from_utf16_lossy(&name_vec[..name_length]))
 }
 
-fn get_system_subpixel_rendering() -> bool {
-    let mut value = c_uint::default();
-    let result = unsafe {
+/// How Windows smooths screen fonts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum FontSmoothingMode {
+    Aliased,
+    Grayscale,
+    ClearType,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SystemFontSmoothing {
+    enabled: bool,
+    smoothing_type: u32,
+}
+
+impl SystemFontSmoothing {
+    fn mode(self) -> FontSmoothingMode {
+        if !self.enabled {
+            FontSmoothingMode::Aliased
+        } else if self.smoothing_type == FE_FONTSMOOTHINGCLEARTYPE {
+            FontSmoothingMode::ClearType
+        } else {
+            FontSmoothingMode::Grayscale
+        }
+    }
+}
+
+fn get_system_font_smoothing() -> SystemFontSmoothing {
+    let mut enabled = BOOL(1);
+    let mut smoothing_type = FE_FONTSMOOTHINGCLEARTYPE;
+    unsafe {
         SystemParametersInfoW(
+            SPI_GETFONTSMOOTHING,
+            0,
+            Some((&mut enabled) as *mut BOOL as *mut c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS::default(),
+        )
+        .log_err();
+        let mut value = c_uint::default();
+        if SystemParametersInfoW(
             SPI_GETFONTSMOOTHINGTYPE,
             0,
             Some((&mut value) as *mut c_uint as *mut c_void),
             SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS::default(),
         )
-    };
-    if result.log_err().is_some() {
-        value == FE_FONTSMOOTHINGCLEARTYPE
-    } else {
-        true
+        .log_err()
+        .is_some()
+        {
+            smoothing_type = value;
+        }
+    }
+    SystemFontSmoothing {
+        enabled: enabled.as_bool(),
+        smoothing_type,
     }
 }
 
@@ -2109,6 +2438,34 @@ mod tests {
     use windows::Win32::Graphics::DirectWrite::{
         DWRITE_FONT_STRETCH_NORMAL, DWRITE_TEXT_METRICS, DWRITE_UNICODE_RANGE,
     };
+
+    #[test]
+    fn font_smoothing_preserves_all_system_modes() {
+        use super::{FontSmoothingMode, SystemFontSmoothing};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            FE_FONTSMOOTHINGCLEARTYPE, FE_FONTSMOOTHINGSTANDARD,
+        };
+
+        let mode = |enabled, smoothing_type| {
+            SystemFontSmoothing {
+                enabled,
+                smoothing_type,
+            }
+            .mode()
+        };
+        assert_eq!(
+            mode(false, FE_FONTSMOOTHINGCLEARTYPE),
+            FontSmoothingMode::Aliased
+        );
+        assert_eq!(
+            mode(true, FE_FONTSMOOTHINGSTANDARD),
+            FontSmoothingMode::Grayscale
+        );
+        assert_eq!(
+            mode(true, FE_FONTSMOOTHINGCLEARTYPE),
+            FontSmoothingMode::ClearType
+        );
+    }
 
     #[test]
     fn tab_intervals_are_cached_by_font_and_size() -> Result<()> {
@@ -2522,6 +2879,8 @@ mod tests {
                 font_id,
                 glyph_id,
                 font_size: px(16.),
+                display_id: None,
+                text_rendering_generation: 0,
                 subpixel_variant: Default::default(),
                 scale_factor: 1.,
                 is_emoji: true,
