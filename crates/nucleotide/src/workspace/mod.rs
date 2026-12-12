@@ -11685,14 +11685,15 @@ impl Workspace {
         }
 
         // Parse the key string and send it to Helix
-        let keystroke = gpui::Keystroke::parse(key).unwrap_or_else(|_| {
-            // Fallback for simple keys
-            gpui::Keystroke {
-                key_char: Some(key.chars().next().unwrap_or(' ').to_string()),
-                key: key.to_string(),
-                modifiers: gpui::Modifiers::default(),
-            }
-        });
+        let keystroke =
+            gpui::Keystroke::parse_with_os(key, cx.platform_info().os).unwrap_or_else(|_| {
+                // Fallback for simple keys
+                gpui::Keystroke {
+                    key_char: Some(key.chars().next().unwrap_or(' ').to_string()),
+                    key: key.to_string(),
+                    modifiers: gpui::Modifiers::default(),
+                }
+            });
 
         let key_event = utils::translate_key(&keystroke);
         self.input

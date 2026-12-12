@@ -405,7 +405,7 @@ impl DocumentView {
                 hover_view.update(cx, |view, cx| view.set_hover_card_hovered(*hovered, cx));
             })
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .flex()
             .flex_col()
             .max_w(max_width)

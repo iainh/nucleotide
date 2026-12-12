@@ -5,9 +5,9 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui::InteractiveElement as _;
 use gpui::{
-    Along, App, Axis, Bounds, Component, EntityId, Hsla, IntoElement, MouseButton,
-    ParentElement as _, Pixels, RenderOnce, StatefulInteractiveElement, Styled as _, Window,
-    canvas, div, fill, hsla, point, px, size,
+    Along, App, Axis, Bounds, EntityId, Hsla, IntoElement, MouseButton, ParentElement as _, Pixels,
+    RenderOnce, StatefulInteractiveElement, Styled as _, Window, canvas, div, fill, hsla, point,
+    px, size,
 };
 use nucleotide_types::scrollbar::{
     SCROLLBAR_ALPHA_DRAGGING, SCROLLBAR_ALPHA_INACTIVE, SCROLLBAR_ALPHA_THUMB_HOVER,
@@ -119,6 +119,7 @@ impl EditorScrollbarState {
     }
 }
 
+#[derive(IntoElement)]
 pub struct EditorScrollbar {
     view_entity_id: EntityId,
     viewport: EditorViewport,
@@ -231,14 +232,6 @@ fn thumb_for_bounds(
 impl EditorScrollbar {
     fn is_visible(&self) -> bool {
         editor_scrollbar_thickness(&self.viewport, self.axis) > px(0.0)
-    }
-}
-
-impl IntoElement for EditorScrollbar {
-    type Element = Component<Self>;
-
-    fn into_element(self) -> Self::Element {
-        Component::new(self)
     }
 }
 

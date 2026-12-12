@@ -3,6 +3,14 @@
 
 use gpui::{Bounds, Path, PathBuilder, Pixels, Point, point, px};
 
+/// A contour corner, rounded by a quadratic curve from `before` to `after`.
+#[derive(Clone, Copy, Debug)]
+struct RoundedCorner {
+    before: Point<Pixels>,
+    corner: Point<Pixels>,
+    after: Point<Pixels>,
+}
+
 /// Each selection contributes at most one interval per visual row. Adjacent
 /// rows connect only when their horizontal intervals positively overlap.
 pub(crate) fn selection_paths(
@@ -10,14 +18,38 @@ pub(crate) fn selection_paths(
     cell_width: Pixels,
     line_height: Pixels,
     viewport: Bounds<Pixels>,
-) -> Vec<Path<Pixels>> {
+) -> Vec<Path> {
+    selection_outlines(rows, cell_width, line_height, viewport)
+        .into_iter()
+        .filter_map(|outline| {
+            let mut builder = PathBuilder::fill();
+            for (i, corner) in outline.iter().enumerate() {
+                if i == 0 {
+                    builder.move_to(corner.before);
+                } else {
+                    builder.line_to(corner.before);
+                }
+                builder.curve_to(corner.after, corner.corner);
+            }
+            builder.close();
+            builder.build().ok()
+        })
+        .collect()
+}
+
+fn selection_outlines(
+    rows: &[Bounds<Pixels>],
+    cell_width: Pixels,
+    line_height: Pixels,
+    viewport: Bounds<Pixels>,
+) -> Vec<Vec<RoundedCorner>> {
     let radius = (line_height * 0.15).min(cell_width * 0.25).max(px(0.0));
     let rows: Vec<_> = rows
         .iter()
         .map(|row| row.intersect(&viewport))
         .filter(|row| row.size.width > px(0.0) && row.size.height > px(0.0))
         .collect();
-    let mut paths = Vec::new();
+    let mut outlines = Vec::new();
     let mut start = 0;
     while start < rows.len() {
         let mut end = start + 1;
@@ -49,7 +81,7 @@ pub(crate) fn selection_paths(
                 contour.push(point(pair[0].left(), pair[1].top()));
             }
         }
-        let mut builder = PathBuilder::fill();
+        let mut outline = Vec::with_capacity(contour.len());
         for i in 0..contour.len() {
             let corner = contour[i];
             let inset = |neighbor: Point<Pixels>| {
@@ -64,20 +96,16 @@ pub(crate) fn selection_paths(
             };
             let before = inset(contour[(i + contour.len() - 1) % contour.len()]);
             let after = inset(contour[(i + 1) % contour.len()]);
-            if i == 0 {
-                builder.move_to(before);
-            } else {
-                builder.line_to(before);
-            }
-            builder.curve_to(after, corner);
+            outline.push(RoundedCorner {
+                before,
+                corner,
+                after,
+            });
         }
-        builder.close();
-        if let Ok(path) = builder.build() {
-            paths.push(path);
-        }
+        outlines.push(outline);
         start = end;
     }
-    paths
+    outlines
 }
 
 #[cfg(test)]
@@ -89,23 +117,50 @@ mod tests {
         Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
     }
 
-    fn paths(rows: &[Bounds<Pixels>]) -> Vec<Path<Pixels>> {
-        selection_paths(rows, px(8.0), px(20.0), rect(0.0, 0.0, 200.0, 200.0))
+    fn paths(rows: &[Bounds<Pixels>]) -> Vec<Vec<RoundedCorner>> {
+        selection_outlines(rows, px(8.0), px(20.0), rect(0.0, 0.0, 200.0, 200.0))
     }
 
-    fn covers(paths: &[Path<Pixels>], p: (f32, f32)) -> bool {
-        paths.iter().any(|path| {
-            path.vertices.chunks_exact(3).any(|triangle| {
-                let cross = |a: usize, b: usize| {
-                    let a = triangle[a].xy_position;
-                    let b = triangle[b].xy_position;
-                    f32::from(b.x - a.x) * (p.1 - f32::from(a.y))
-                        - f32::from(b.y - a.y) * (p.0 - f32::from(a.x))
+    /// Flattens each rounded corner into line segments, as the rasterizer would.
+    fn polygon(outline: &[RoundedCorner]) -> Vec<(f32, f32)> {
+        let mut points = Vec::new();
+        for corner in outline {
+            for step in 0..=16 {
+                let t = step as f32 / 16.0;
+                let along = |a: Pixels, c: Pixels, b: Pixels| {
+                    let (a, c, b) = (f32::from(a), f32::from(c), f32::from(b));
+                    (1.0 - t) * (1.0 - t) * a + 2.0 * (1.0 - t) * t * c + t * t * b
                 };
-                let signs = [cross(0, 1), cross(1, 2), cross(2, 0)];
-                signs.iter().all(|s| *s >= 0.0) || signs.iter().all(|s| *s <= 0.0)
-            })
+                points.push((
+                    along(corner.before.x, corner.corner.x, corner.after.x),
+                    along(corner.before.y, corner.corner.y, corner.after.y),
+                ));
+            }
+        }
+        points
+    }
+
+    fn covers(outlines: &[Vec<RoundedCorner>], p: (f32, f32)) -> bool {
+        outlines.iter().any(|outline| {
+            let points = polygon(outline);
+            let mut inside = false;
+            for (i, a) in points.iter().enumerate() {
+                let b = points[(i + 1) % points.len()];
+                if (a.1 > p.1) != (b.1 > p.1) && p.0 < a.0 + (p.1 - a.1) / (b.1 - a.1) * (b.0 - a.0)
+                {
+                    inside = !inside;
+                }
+            }
+            inside
         })
+    }
+
+    fn bounds(outline: &[RoundedCorner]) -> Bounds<Pixels> {
+        let points = polygon(outline);
+        let min = |f: fn(&(f32, f32)) -> f32| points.iter().map(f).fold(f32::MAX, f32::min);
+        let max = |f: fn(&(f32, f32)) -> f32| points.iter().map(f).fold(f32::MIN, f32::max);
+        let (left, top) = (min(|p| p.0), min(|p| p.1));
+        rect(left, top, max(|p| p.0) - left, max(|p| p.1) - top)
     }
 
     #[test]
@@ -136,7 +191,7 @@ mod tests {
 
     #[test]
     fn clipped_ends_are_square_and_fractional_rows_connect() {
-        let shape = selection_paths(
+        let shape = selection_outlines(
             &[rect(10.0, -10.0, 30.0, 220.0)],
             px(8.0),
             px(20.0),
@@ -144,7 +199,7 @@ mod tests {
         );
         assert!(covers(&shape, (10.1, 0.1)));
         assert!(covers(&shape, (39.9, 199.9)));
-        assert_eq!(shape[0].bounds, rect(10.0, 0.0, 30.0, 200.0));
+        assert_eq!(bounds(&shape[0]), rect(10.0, 0.0, 30.0, 200.0));
         assert!(paths(&[]).is_empty());
         assert_eq!(
             paths(&[

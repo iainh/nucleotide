@@ -596,9 +596,7 @@ impl RenderOnce for StatusBar {
 mod tests {
     use std::{cell::Cell, rc::Rc};
 
-    use gpui::{
-        Bounds, Context, IntoElement, ParentElement as _, Render, TestAppContext, canvas, div,
-    };
+    use gpui::{Bounds, Context, IntoElement, Render, TestAppContext, canvas, div};
 
     use super::*;
 

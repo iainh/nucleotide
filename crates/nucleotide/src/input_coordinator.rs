@@ -111,7 +111,7 @@ impl InputCoordinator {
         let current_context = self.current_context();
 
         debug!(
-            key = %event.keystroke,
+            key = ?event.keystroke,
             context = ?current_context,
             "Processing key event"
         );

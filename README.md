@@ -9,7 +9,7 @@ Nucleotide is a high-performance graphical interface for the [Helix](https://hel
 Nucleotide wouldn't exist without these incredible projects:
 
 - **[Helix](https://helix-editor.com/)** - The powerful modal editor that powers our editing engine
-- **[GPUI](https://github.com/zed-industries/zed)** - Zed's blazing-fast GPU-accelerated UI framework  
+- **[GPUI](https://github.com/zed-industries/gpui)** - Zed's blazing-fast GPU-accelerated UI framework  
 - **[helix-gpui](https://github.com/polachok/helix-gpui)** - The original project we forked from, created by @polachok
 
 We are deeply grateful to these projects and their maintainers for making Nucleotide possible.

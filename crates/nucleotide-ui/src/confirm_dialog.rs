@@ -433,7 +433,7 @@ mod tests {
 
     use gpui::{
         AppContext as _, Context, Focusable, InputEvent as _, IntoElement, KeyUpEvent, Keystroke,
-        ParentElement as _, Render, Styled as _, TestAppContext, Window, div,
+        Render, TestAppContext, Window, div,
     };
 
     use super::*;

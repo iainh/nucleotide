@@ -23,9 +23,8 @@ members = [
     "vendor/helix-view",
 ]
 exclude = [
-    "vendor/block-0.1.6",
     "vendor/velopack-1.2.161",
-    "vendor/zed",
+    "vendor/gpui",
 ]
 resolver = "2"
 
@@ -33,16 +32,16 @@ resolver = "2"
 version = "0.18.3"
 authors = ["The Nucleotide Contributors"]
 edition = "2024"
-rust-version = "1.96"
+rust-version = "1.100"
 license = "MPL-2.0"
 repository = "https://github.com/iainh/nucleotide"
 homepage = "https://github.com/iainh/nucleotide"
 
 [workspace.dependencies]
-# GPUI and GPUI-adjacent dependencies. These are vendored from the pinned Zed
-# revision in `vendor/zed` so local platform fixes can be reviewed and upstreamed.
-gpui = { path = "vendor/zed/crates/gpui", package = "gpui", features = ["test-support"] }
-gpui_platform = { path = "vendor/zed/crates/gpui_platform", package = "gpui_platform", features = ["font-kit", "wayland", "x11"] }
+# GPUI is vendored from zed-industries/gpui in `vendor/gpui`, with Nucleotide's
+# platform fixes as separate commits on top so they can be reviewed and upstreamed.
+gpui = { path = "vendor/gpui/crates/gpui", features = ["test-support"] }
+gpui_platform = { path = "vendor/gpui/crates/gpui_platform", default-features = false, features = ["font-kit", "wayland", "x11"] }
 
 # Helix dependencies - pinned to the upstream base revision that our vendored
 # Nucleotide-specific patches are replayed against.
@@ -124,14 +123,6 @@ helix-view = { path = "vendor/helix-view" }
 [patch.crates-io]
 # Use system trust so enterprise TLS interception certificates are honored.
 velopack = { path = "vendor/velopack-1.2.161" }
-# Zed workspace crates rely on these patched async primitives. Patches in
-# dependency workspaces are ignored by Cargo, so mirror the required entries here.
-async-process = { git = "https://github.com/zed-industries/async-process.git", rev = "0b6d6713570af61806e1e5cb40e0f757cb93fd9d" }
-async-task = { git = "https://github.com/zed-industries/async-task.git", rev = "015845a19fc31752c02367567d3b8900a406f9da" }
-# `block` has no newer crates.io release and v0.1.6 trips Rust's
-# `uninhabited_static` future-incompat lint. Keep the package/version stable
-# for GPUI's transitive macOS dependencies while patching the marker type.
-block = { path = "vendor/block-0.1.6" }
 
 [profile.dev]
 opt-level = 1

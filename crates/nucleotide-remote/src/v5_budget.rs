@@ -77,7 +77,7 @@ impl V5ByteReservation {
             .budget
             .inner
             .used
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                 used.checked_add(bytes).filter(|next| *next <= limit)
             }) {
             Ok(previous_used) => {

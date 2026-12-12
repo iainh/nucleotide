@@ -131,9 +131,9 @@ current session's `PATH`. Use the x64 Rust host toolchain under Windows emulatio
 
 ```powershell
 .\scripts\install-windows-arm64-zig.ps1 -Destination target\build-tools\zig-x64
-rustup toolchain install 1.96.0-x86_64-pc-windows-msvc --force-non-host --profile minimal --target aarch64-pc-windows-msvc
-cargo +1.96.0-x86_64-pc-windows-msvc check --workspace --all-targets --locked --target aarch64-pc-windows-msvc
-cargo +1.96.0-x86_64-pc-windows-msvc build --release -p nucleotide --bins --locked --target aarch64-pc-windows-msvc
+rustup toolchain install 1.100.0-x86_64-pc-windows-msvc --force-non-host --profile minimal --target aarch64-pc-windows-msvc
+cargo +1.100.0-x86_64-pc-windows-msvc check --workspace --all-targets --locked --target aarch64-pc-windows-msvc
+cargo +1.100.0-x86_64-pc-windows-msvc build --release -p nucleotide --bins --locked --target aarch64-pc-windows-msvc
 ```
 
 Install the MSVC ARM64 build tools and Windows SDK for linking. Both host

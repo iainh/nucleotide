@@ -269,8 +269,8 @@ mod tests {
     use std::rc::Rc;
 
     use gpui::{
-        Context, DismissEvent, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
-        IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window, div, px,
+        Context, DismissEvent, EventEmitter, FocusHandle, Focusable, IntoElement, Render,
+        TestAppContext, Window, div, px,
     };
 
     use super::*;

@@ -45,7 +45,7 @@ fn opening_after_last_scratch_close_reuses_the_full_editor_pane(cx: &mut gpui::T
         workspace.focus_editor(window, cx)
     });
     cx.run_until_parked();
-    cx.update(|window, cx| window.draw(cx).clear());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
     let pane = workspace.read_with(cx, |workspace, _| workspace.pane_id_for_slot(slot).unwrap());
     let selector = Box::leak(format!("editor-pane-{pane:?}").into_boxed_str());
     let full_bounds = cx.debug_bounds(selector).unwrap();
@@ -60,7 +60,7 @@ fn opening_after_last_scratch_close_reuses_the_full_editor_pane(cx: &mut gpui::T
         });
         core.update(cx, |_, cx| cx.emit(crate::Update::OpenFile(path.clone())));
         cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
         core.read_with(cx, |core, _| {
             assert_eq!(core.editor.documents.len(), 1);
             assert_eq!(core.editor.tree.views().count(), 1);
@@ -77,7 +77,7 @@ fn opening_after_last_scratch_close_reuses_the_full_editor_pane(cx: &mut gpui::T
         cx.emit(crate::Update::OpenFile(paths[0].clone()))
     });
     cx.run_until_parked();
-    cx.update(|window, cx| window.draw(cx).clear());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
     core.read_with(cx, |core, _| {
         assert_eq!(core.editor.documents.len(), 2);
         assert_eq!(core.editor.tree.views().count(), 1);
@@ -97,7 +97,7 @@ fn opening_after_last_scratch_close_reuses_the_full_editor_pane(cx: &mut gpui::T
         cx.emit(crate::Update::OpenFile(paths[0].clone()));
     });
     cx.run_until_parked();
-    cx.update(|window, cx| window.draw(cx).clear());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
     core.read_with(cx, |core, _| {
         assert_eq!(core.editor.tree.views().count(), 1);
         let view = core.editor.tree.get(core.editor.tree.focus);
@@ -520,7 +520,7 @@ F12 = ["goto_window_bottom", "delete_selection"]
     cx.simulate_keystrokes("ctrl-w h");
     cx.run_until_parked();
     core.read_with(cx, |core, _| assert_eq!(core.editor.tree.focus, a_slot));
-    cx.update(|window, cx| window.draw(cx).clear());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
     cx.simulate_keystrokes("f12");
     cx.run_until_parked();
     // This assertion precedes every later physical key, so a queued tail
@@ -536,7 +536,7 @@ F12 = ["goto_window_bottom", "delete_selection"]
         workspace.pane_id_for_slot(c_slot).unwrap()
     });
     let selector = Box::leak(format!("pane-drop-body-{c_pane:?}").into_boxed_str());
-    cx.update(|window, cx| window.draw(cx).clear());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
     let position = cx.debug_bounds(selector).unwrap().center();
     cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
@@ -602,7 +602,7 @@ fn targeted_close_to_terminal_cancels_mapped_edit_instead_of_editing_helix_fallb
         workspace.activate_test_pane_tab(pane, TabId::Document(a), cx);
     });
     cx.run_until_parked();
-    cx.update(|window, cx| window.draw(cx).clear());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.focus_editor(window, cx)
     });
@@ -969,7 +969,7 @@ fn definition_continuation_scenario(cx: &mut gpui::TestAppContext, scenario: &st
             workspace.focus_editor(window, cx)
         });
     }
-    cx.update(|window, cx| window.draw(cx).clear());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
     cx.simulate_keystrokes("f12");
     cx.run_until_parked();
     let request = runtime.block_on(async {
@@ -1013,7 +1013,7 @@ fn definition_continuation_scenario(cx: &mut gpui::TestAppContext, scenario: &st
                 break;
             }
         }
-        cx.update(|window, cx| window.draw(cx).clear());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.run_until_parked();
         cx.update(|window, cx| {
             assert!(
@@ -1088,7 +1088,7 @@ fn definition_continuation_scenario(cx: &mut gpui::TestAppContext, scenario: &st
                 break;
             }
         }
-        cx.update(|window, cx| window.draw(cx).clear());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.run_until_parked();
         cx.update(|window, cx| {
             assert!(
@@ -1125,7 +1125,7 @@ fn definition_continuation_scenario(cx: &mut gpui::TestAppContext, scenario: &st
             workspace.pane_id_for_slot(a_slot).unwrap()
         });
         for document in [c, a] {
-            cx.update(|window, cx| window.draw(cx).clear());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
             let selector = Box::leak(format!("pane-tab-{pane:?}-{document}").into_boxed_str());
             let position = cx.debug_bounds(selector).unwrap().center();
             cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::none());

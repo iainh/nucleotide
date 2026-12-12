@@ -136,7 +136,11 @@ impl RenderOnce for OverlaySurface {
                 .pb(inset)
                 .px(inset)
                 .child(
+                    // A flex column lets children with `min_h(0)` shrink to the capped
+                    // height; percentage max sizes ignore a parent sized only by max-height.
                     div()
+                        .flex()
+                        .flex_col()
                         .max_w_full()
                         .max_h_full()
                         .occlude()
@@ -153,8 +157,8 @@ mod tests {
     use std::rc::Rc;
 
     use gpui::{
-        Context, FocusHandle, IntoElement, Modifiers, ParentElement as _, Render, TestAppContext,
-        Window, div, point, px,
+        Context, FocusHandle, IntoElement, Modifiers, Render, TestAppContext, Window, div, point,
+        px,
     };
 
     use super::*;

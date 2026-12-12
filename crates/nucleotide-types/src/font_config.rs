@@ -61,12 +61,10 @@ impl gpui::Global for EditorFontConfig {}
 /// Control optional Latin ligatures without disabling required script shaping.
 #[cfg(feature = "gpui-bridge")]
 pub fn ligature_features(enabled: bool) -> FontFeatures {
-    FontFeatures(std::sync::Arc::new(
-        ["liga", "clig", "calt"]
-            .into_iter()
-            .map(|tag| (tag.to_owned(), u32::from(enabled)))
-            .collect(),
-    ))
+    FontFeatures::new(
+        [*b"liga", *b"clig", *b"calt"]
+            .map(|tag| (gpui::FontFeatureTag::expect_valid(tag), u32::from(enabled))),
+    )
 }
 
 #[cfg(feature = "gpui-bridge")]

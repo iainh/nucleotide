@@ -442,7 +442,7 @@ impl TerminalViewModel {
     fn mouse_wheel(
         &mut self,
         bounds: Bounds<Pixels>,
-        event: &gpui::ScrollWheelEvent,
+        event: &gpui::ScrollEvent,
         delta: gpui::Point<Pixels>,
     ) -> bool {
         if !self.input_mode.mouse_mode || event.modifiers.shift || self.has_exited() {
@@ -1146,7 +1146,7 @@ impl Render for TerminalView {
             let interactive_content =
                 content
                     .id("terminal-content")
-                    .on_scroll_wheel(move |event, window, cx| {
+                    .on_scroll(move |event, window, cx| {
                         let mut guard = lock_or_recover(scroll_model.as_ref());
                         let Some(bounds) = scroll_bounds.get() else {
                             return;
@@ -1665,7 +1665,7 @@ mod tests {
             drain(&mut engine),
             b"\x1b[<1;2;1M\x1b[<1;8;1m\x1b[<2;2;1M\x1b[<2;8;1m"
         );
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(gpui::ScrollEvent {
             position: start,
             delta: gpui::ScrollDelta::Pixels(point(px(-9.25), px(40.0))),
             ..Default::default()
@@ -1685,7 +1685,7 @@ mod tests {
             cx.simulate_mouse_move(start, None, gpui::Modifiers::none());
             assert_eq!(drain(&mut engine), expected);
         }
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(gpui::ScrollEvent {
             position: start,
             modifiers: gpui::Modifiers::shift(),
             delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(20.0))),
@@ -2387,10 +2387,12 @@ impl Render for TerminalRowView {
                     // widths independently and move text when selection splits them.
                     let mut runs = shaped.runs.clone();
                     for run in &mut runs {
-                        for glyph in &mut run.glyphs {
+                        let mut glyphs = std::mem::take(&mut run.glyphs).into_vec();
+                        for glyph in &mut glyphs {
                             let column = text[..glyph.index].chars().count();
                             glyph.position.x = gpui::px(applied_cell_width * column as f32);
                         }
+                        run.glyphs = gpui::ShapedGlyphs::from_vec(glyphs);
                     }
                     *shaped = Arc::new(gpui::LineLayout {
                         font_size: shaped.font_size,

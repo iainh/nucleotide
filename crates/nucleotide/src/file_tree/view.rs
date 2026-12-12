@@ -2942,7 +2942,7 @@ impl FileTreeView {
                     let row_event = if event.button == MouseButton::Right {
                         left_click_row.context_menu_event()
                     } else {
-                        left_click_row.click_event(event.modifiers.secondary())
+                        left_click_row.click_event(event.modifiers.secondary(cx))
                     };
                     view.handle_project_tree_row_event(
                         row_event,

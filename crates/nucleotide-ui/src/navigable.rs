@@ -323,10 +323,7 @@ impl RenderOnce for Navigable {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{
-        Context, InteractiveElement as _, ParentElement as _, Render, Styled as _, TestAppContext,
-        Window, div, px,
-    };
+    use gpui::{Context, Render, TestAppContext, Window, div, px};
 
     use super::*;
 

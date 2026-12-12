@@ -195,27 +195,6 @@ where
     }
 }
 
-impl<F, P, T> IntoElement for NativeEditorView<F, P, T>
-where
-    F: FnMut(&mut EditorViewState, Bounds<Pixels>, &mut EditorLayout, &mut Window, &mut App) -> T
-        + 'static,
-    P: FnMut(
-            &mut EditorViewState,
-            &T,
-            &EditorLayout,
-            &mut Window,
-            &mut App,
-        ) -> Option<CursorOverlayPlan>
-        + 'static,
-    T: 'static,
-{
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl<F, P, T> Element for NativeEditorView<F, P, T>
 where
     F: FnMut(&mut EditorViewState, Bounds<Pixels>, &mut EditorLayout, &mut Window, &mut App) -> T
@@ -434,7 +413,7 @@ mod tests {
 
     use gpui::{
         AppContext as _, Empty, Entity, FocusHandle, Keystroke, MouseButton, Render, ScrollDelta,
-        ScrollWheelEvent, TestAppContext, TouchPhase, point, px, size,
+        ScrollEvent, TestAppContext, TouchPhase, point, px, size,
     };
 
     use super::*;
@@ -512,11 +491,12 @@ mod tests {
             },
         );
 
-        window.simulate_event(ScrollWheelEvent {
+        window.simulate_event(ScrollEvent {
             position: point(px(10.0), px(10.0)),
             delta: ScrollDelta::Pixels(point(px(0.0), px(-40.0))),
             modifiers: gpui::Modifiers::none(),
             touch_phase: TouchPhase::Moved,
+            source: Default::default(),
         });
         window.simulate_mouse_down(
             point(px(10.0), px(10.0)),
@@ -594,11 +574,12 @@ mod tests {
         );
         assert!(editor_state.viewport().scroll_position().y > px(0.0));
 
-        window.simulate_event(ScrollWheelEvent {
+        window.simulate_event(ScrollEvent {
             position: point(px(10.0), px(10.0)),
             delta: ScrollDelta::Pixels(point(px(0.0), px(-40.0))),
             modifiers: gpui::Modifiers::none(),
             touch_phase: TouchPhase::Moved,
+            source: Default::default(),
         });
 
         assert!(editor_state.viewport().scroll_position().y > px(0.0));
@@ -681,17 +662,14 @@ mod tests {
     #[gpui::test]
     fn native_editor_view_dispatches_key_events_from_focus(cx: &mut TestAppContext) {
         let saw_key = Rc::new(Cell::new(false));
-        let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |_, cx| {
-                let saw_key = Rc::clone(&saw_key);
-                cx.new(|cx| KeyDispatchHost {
-                    view_entity_id: cx.entity_id(),
-                    editor_state: EditorViewState::new(px(20.0), px(8.0)),
-                    focus: cx.focus_handle(),
-                    saw_key,
-                })
-            })
-            .unwrap()
+        let window = cx.add_window(|_, cx| {
+            let saw_key = Rc::clone(&saw_key);
+            KeyDispatchHost {
+                view_entity_id: cx.entity_id(),
+                editor_state: EditorViewState::new(px(20.0), px(8.0)),
+                focus: cx.focus_handle(),
+                saw_key,
+            }
         });
 
         window

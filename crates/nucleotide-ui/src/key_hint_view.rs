@@ -90,16 +90,21 @@ impl KeyHintView {
         })
     }
 
-    fn parse_keystroke(key: &str) -> Option<Keystroke> {
+    fn parse_keystroke(key: &str, platform: KeyPlatform) -> Option<Keystroke> {
         let normalized = normalize_hint_key(key);
-        Keystroke::parse(&normalized).ok()
+        let os = match platform {
+            KeyPlatform::MacOS => gpui::OperatingSystem::Mac,
+            KeyPlatform::Windows => gpui::OperatingSystem::Windows,
+            KeyPlatform::Linux => gpui::OperatingSystem::Linux,
+        };
+        Keystroke::parse_with_os(&normalized, os).ok()
     }
 
     /// One keycap per modifier, then the key, in the platform's native style.
     /// Helix lists alternative bindings as `s, C-s`; native hints show the first.
     fn key_badge_labels(key: &str, platform: KeyPlatform) -> Vec<KeycapLabel> {
         let key = key.split(", ").next().unwrap_or(key);
-        let Some(stroke) = Self::parse_keystroke(key) else {
+        let Some(stroke) = Self::parse_keystroke(key, platform) else {
             return vec![KeycapLabel::key(key.trim().to_string())];
         };
 

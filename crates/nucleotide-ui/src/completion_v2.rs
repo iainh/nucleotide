@@ -2523,7 +2523,7 @@ mod tests {
 
         #[gpui::test]
         fn completion_mouse_scroll_and_confirm_preserve_editor_focus(cx: &mut TestAppContext) {
-            use gpui::{Modifiers, ScrollDelta, ScrollWheelEvent, point};
+            use gpui::{Modifiers, ScrollDelta, ScrollEvent, point};
 
             cx.update(|cx| cx.set_global(crate::Theme::default()));
             let (harness, cx) = cx.add_window_view(|window, cx| {
@@ -2558,7 +2558,7 @@ mod tests {
             let row_top = cx.read(|cx| cx.global::<crate::Theme>().tokens.sizes.space_1) + px(1.0);
             let first_row = bounds.origin + point(px(30.0), row_top + px(16.0));
 
-            cx.simulate_event(ScrollWheelEvent {
+            cx.simulate_event(ScrollEvent {
                 position: first_row,
                 delta: ScrollDelta::Pixels(point(px(0.0), px(-256.0))),
                 ..Default::default()

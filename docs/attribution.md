@@ -31,9 +31,11 @@ revision, with their WHATWG licence. Missing fixtures fail tests rather than
 silently skipping validation.
 
 ### GPUI Framework
-- **Project**: https://github.com/zed-industries/zed
-- **License**: Apache-2.0/MIT
-- **Role**: Provides the GPU-accelerated UI framework for rendering
+- **Project**: https://github.com/zed-industries/gpui
+- **License**: Apache-2.0
+- **Role**: Provides the GPU-accelerated UI framework for rendering. A copy with
+  Nucleotide's platform fixes lives in `vendor/gpui`; see
+  [GPUI patches](gpui_backports.md).
 - **Maintainers**: Zed Industries
 
 ### Original helix-gpui

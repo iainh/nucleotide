@@ -9,9 +9,9 @@ use std::{
 
 use gpui::InteractiveElement as _;
 use gpui::{
-    AnyElement, App, Bounds, Component, DispatchPhase, EntityId, FocusHandle, Hsla, IntoElement,
-    KeyDownEvent, Modifiers, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels,
-    Point, RenderOnce, ScrollWheelEvent, Styled as _, Window, canvas, div, fill, hsla, point, px,
+    AnyElement, App, Bounds, DispatchPhase, EntityId, FocusHandle, Hsla, IntoElement, KeyDownEvent,
+    Modifiers, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
+    RenderOnce, ScrollEvent, Styled as _, Window, canvas, div, fill, hsla, point, px,
 };
 
 use crate::{
@@ -83,6 +83,7 @@ pub struct EditorSurfacePointerEvent {
     pub cell_width: Pixels,
 }
 
+#[derive(IntoElement)]
 pub struct EditorSurface {
     view_entity_id: EntityId,
     viewport: EditorViewport,
@@ -252,14 +253,6 @@ impl EditorSurface {
     }
 }
 
-impl IntoElement for EditorSurface {
-    type Element = Component<Self>;
-
-    fn into_element(self) -> Self::Element {
-        Component::new(self)
-    }
-}
-
 impl EditorSurface {
     fn edge_velocity(event: EditorSurfacePointerEvent) -> Point<Pixels> {
         fn axis(position: Pixels, start: Pixels, end: Pixels, margin: Pixels) -> Pixels {
@@ -347,7 +340,7 @@ impl RenderOnce for EditorSurface {
         let scroll_content_bounds = Rc::clone(&content_bounds);
         let on_scroll = self.on_scroll.clone();
 
-        content = content.on_scroll_wheel(move |event: &ScrollWheelEvent, _window, cx| {
+        content = content.on_scroll(move |event: &ScrollEvent, _window, cx| {
             let Some(bounds) = scroll_content_bounds.get() else {
                 return;
             };
@@ -603,8 +596,8 @@ mod tests {
 
     use gpui::{
         AppContext as _, Empty, Entity, EntityId, FocusHandle, InteractiveElement as _,
-        IntoElement, Keystroke, MouseButton, ParentElement as _, Render, ScrollDelta,
-        ScrollWheelEvent, Styled, TestAppContext, TouchPhase, Window, div, point, px, size,
+        IntoElement, Keystroke, MouseButton, ParentElement as _, Render, ScrollDelta, ScrollEvent,
+        Styled, TestAppContext, TouchPhase, Window, div, point, px, size,
     };
 
     use super::{EditorSurface, EditorSurfaceMetrics};
@@ -734,11 +727,12 @@ mod tests {
             },
         );
 
-        window.simulate_event(ScrollWheelEvent {
+        window.simulate_event(ScrollEvent {
             position: point(px(10.0), px(10.0)),
             delta: ScrollDelta::Pixels(point(px(0.0), px(-40.0))),
             modifiers: gpui::Modifiers::none(),
             touch_phase: TouchPhase::Moved,
+            source: Default::default(),
         });
         window.simulate_mouse_down(
             point(px(10.0), px(10.0)),
@@ -844,11 +838,12 @@ mod tests {
             },
         );
 
-        window.simulate_event(ScrollWheelEvent {
+        window.simulate_event(ScrollEvent {
             position: point(px(10.0), px(10.0)),
             delta: ScrollDelta::Pixels(point(px(0.0), px(-40.0))),
             modifiers: gpui::Modifiers::none(),
             touch_phase: TouchPhase::Moved,
+            source: Default::default(),
         });
 
         assert!(viewport.scroll_position().y > px(0.0));
@@ -1089,23 +1084,20 @@ mod tests {
     #[gpui::test]
     fn editor_surface_dispatches_key_events_from_focus(cx: &mut TestAppContext) {
         let saw_key = Rc::new(Cell::new(false));
-        let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |_, cx| {
-                let mut viewport = EditorViewport::new(px(20.0));
-                viewport.set_layout(px(20.0), size(px(100.0), px(200.0)), 50);
-                let saw_key = Rc::clone(&saw_key);
-                cx.new(|cx| SurfaceKeyDispatchHost {
-                    view_entity_id: cx.entity_id(),
-                    viewport,
-                    metrics: EditorSurfaceMetrics::new(px(20.0), px(8.0)),
-                    scrollbar_state: EditorScrollbarState::default(),
-                    focus: cx.focus_handle(),
-                    saw_key,
-                    saw_parent_key: Rc::new(Cell::new(false)),
-                    consume_key: true,
-                })
-            })
-            .unwrap()
+        let window = cx.add_window(|_, cx| {
+            let mut viewport = EditorViewport::new(px(20.0));
+            viewport.set_layout(px(20.0), size(px(100.0), px(200.0)), 50);
+            let saw_key = Rc::clone(&saw_key);
+            SurfaceKeyDispatchHost {
+                view_entity_id: cx.entity_id(),
+                viewport,
+                metrics: EditorSurfaceMetrics::new(px(20.0), px(8.0)),
+                scrollbar_state: EditorScrollbarState::default(),
+                focus: cx.focus_handle(),
+                saw_key,
+                saw_parent_key: Rc::new(Cell::new(false)),
+                consume_key: true,
+            }
         });
 
         window
@@ -1121,24 +1113,21 @@ mod tests {
     fn editor_surface_allows_unconsumed_key_events_to_bubble(cx: &mut TestAppContext) {
         let saw_key = Rc::new(Cell::new(false));
         let saw_parent_key = Rc::new(Cell::new(false));
-        let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |_, cx| {
-                let mut viewport = EditorViewport::new(px(20.0));
-                viewport.set_layout(px(20.0), size(px(100.0), px(200.0)), 50);
-                let saw_key = Rc::clone(&saw_key);
-                let saw_parent_key = Rc::clone(&saw_parent_key);
-                cx.new(|cx| SurfaceKeyDispatchHost {
-                    view_entity_id: cx.entity_id(),
-                    viewport,
-                    metrics: EditorSurfaceMetrics::new(px(20.0), px(8.0)),
-                    scrollbar_state: EditorScrollbarState::default(),
-                    focus: cx.focus_handle(),
-                    saw_key,
-                    saw_parent_key,
-                    consume_key: false,
-                })
-            })
-            .unwrap()
+        let window = cx.add_window(|_, cx| {
+            let mut viewport = EditorViewport::new(px(20.0));
+            viewport.set_layout(px(20.0), size(px(100.0), px(200.0)), 50);
+            let saw_key = Rc::clone(&saw_key);
+            let saw_parent_key = Rc::clone(&saw_parent_key);
+            SurfaceKeyDispatchHost {
+                view_entity_id: cx.entity_id(),
+                viewport,
+                metrics: EditorSurfaceMetrics::new(px(20.0), px(8.0)),
+                scrollbar_state: EditorScrollbarState::default(),
+                focus: cx.focus_handle(),
+                saw_key,
+                saw_parent_key,
+                consume_key: false,
+            }
         });
 
         window

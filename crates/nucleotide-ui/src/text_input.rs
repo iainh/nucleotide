@@ -31,19 +31,35 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("right", MoveRight, Some(TEXT_INPUT_CONTEXT)),
         KeyBinding::new("shift-left", SelectLeft, Some(TEXT_INPUT_CONTEXT)),
         KeyBinding::new("shift-right", SelectRight, Some(TEXT_INPUT_CONTEXT)),
-        KeyBinding::new("secondary-a", SelectAll, Some(TEXT_INPUT_CONTEXT)),
-        KeyBinding::new("secondary-v", Paste, Some(TEXT_INPUT_CONTEXT)),
-        KeyBinding::new("secondary-c", Copy, Some(TEXT_INPUT_CONTEXT)),
-        KeyBinding::new("secondary-x", Cut, Some(TEXT_INPUT_CONTEXT)),
         KeyBinding::new("home", MoveToStart, Some(TEXT_INPUT_CONTEXT)),
         KeyBinding::new("end", MoveToEnd, Some(TEXT_INPUT_CONTEXT)),
         KeyBinding::new("shift-home", SelectToStart, Some(TEXT_INPUT_CONTEXT)),
         KeyBinding::new("shift-end", SelectToEnd, Some(TEXT_INPUT_CONTEXT)),
-        KeyBinding::new("secondary-z", Undo, Some(TEXT_INPUT_CONTEXT)),
-        KeyBinding::new("secondary-shift-z", Redo, Some(TEXT_INPUT_CONTEXT)),
         KeyBinding::new("enter", Submit, Some(TEXT_INPUT_CONTEXT)),
         KeyBinding::new("escape", Cancel, Some(TEXT_INPUT_CONTEXT)),
     ]);
+    // `secondary-` is cmd on macOS and ctrl elsewhere; only loaded bindings resolve it.
+    let context = Some(
+        gpui::KeyBindingContextPredicate::parse(TEXT_INPUT_CONTEXT)
+            .expect("text input context is valid")
+            .into(),
+    );
+    let secondary_bindings: [(&str, Box<dyn gpui::Action>); 6] = [
+        ("secondary-a", Box::new(SelectAll)),
+        ("secondary-v", Box::new(Paste)),
+        ("secondary-c", Box::new(Copy)),
+        ("secondary-x", Box::new(Cut)),
+        ("secondary-z", Box::new(Undo)),
+        ("secondary-shift-z", Box::new(Redo)),
+    ];
+    let secondary_bindings = secondary_bindings
+        .into_iter()
+        .map(|(keystrokes, action)| {
+            KeyBinding::load(keystrokes, action, context.clone(), false, None, cx)
+                .expect("secondary text input bindings are valid")
+        })
+        .collect::<Vec<_>>();
+    cx.bind_keys(secondary_bindings);
     #[cfg(target_os = "windows")]
     cx.bind_keys([KeyBinding::new("ctrl-y", Redo, Some(TEXT_INPUT_CONTEXT))]);
     #[cfg(target_os = "macos")]
@@ -836,14 +852,6 @@ struct PrepaintState {
     selection: Option<PaintQuad>,
 }
 
-impl IntoElement for TextInputElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for TextInputElement {
     type RequestLayoutState = ();
     type PrepaintState = PrepaintState;
@@ -1305,8 +1313,8 @@ fn offset_to_utf16(text: &str, offset: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use gpui::{
-        AppContext as _, Bounds, Context, Entity, Focusable, IntoElement, ParentElement as _,
-        Render, Styled as _, TestAppContext, TextRun, Window, div, point, px, size,
+        AppContext as _, Bounds, Context, Entity, Focusable, IntoElement, Render, TestAppContext,
+        TextRun, Window, div, point, px, size,
     };
 
     use super::*;

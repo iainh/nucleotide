@@ -588,7 +588,7 @@ impl RenderOnce for Scrollbar {
                     cx.stop_propagation();
                 }
             })
-            .on_scroll_wheel({
+            .on_scroll({
                 let scroll_handle = self.state.scroll_handle().clone();
                 move |event, window, cx| {
                     let current_offset = scroll_handle.offset();
@@ -884,7 +884,7 @@ mod tests {
         for _ in 0..2 {
             cx.update(|window, cx| {
                 window.refresh();
-                window.draw(cx).clear();
+                window.draw(cx).clear(cx);
             });
         }
         let arrow = point(px(106.0), px(96.0));
@@ -913,7 +913,7 @@ mod tests {
             cx.update(|window, cx| {
                 window.activate_window();
                 window.refresh();
-                window.draw(cx).clear();
+                window.draw(cx).clear(cx);
             });
         }
         let offset =
@@ -984,7 +984,7 @@ mod tests {
         for _ in 0..2 {
             cx.update(|window, cx| {
                 window.refresh();
-                window.draw(cx).clear();
+                window.draw(cx).clear(cx);
             });
         }
         harness.read_with(cx, |harness, _| {

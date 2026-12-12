@@ -232,7 +232,7 @@ impl RenderOnce for FocusTraversal {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Context, ParentElement as _, Render, TestAppContext, div, px};
+    use gpui::{Context, Render, TestAppContext, div, px};
 
     use super::*;
 

@@ -5979,7 +5979,7 @@ plain"#,
     #[gpui::test]
     fn markdown_reports_overflow_in_scroll_container(cx: &mut gpui::TestAppContext) {
         use gpui::{
-            Context, InteractiveElement, Render, ScrollDelta, ScrollWheelEvent,
+            Context, InteractiveElement, Render, ScrollDelta, ScrollEvent,
             StatefulInteractiveElement, TouchPhase, point,
         };
 
@@ -6032,7 +6032,7 @@ plain"#,
             scroll.max_offset()
         );
 
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: point(px(20.0), px(20.0)),
             delta: ScrollDelta::Pixels(point(px(0.0), px(-48.0))),
             touch_phase: TouchPhase::Moved,

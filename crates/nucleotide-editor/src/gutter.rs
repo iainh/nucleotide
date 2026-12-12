@@ -1,7 +1,7 @@
 // ABOUTME: Native GPUI gutter rendering for editor document views
 // ABOUTME: Converts Helix gutter decorations into shaped GPUI lines
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, rc::Rc};
 
 use gpui::{
     App, Bounds, Hsla, Pixels, Point, Result, ShapedLine, TextAlign, TextRun, TextStyle, Window,
@@ -61,7 +61,7 @@ const DIFF_DELTA_GUTTER_SCOPE: &str = "diff.delta.gutter";
 
 pub struct GutterLineParams<'a> {
     pub layout: &'a EditorLayout,
-    pub text_system: Arc<WindowTextSystem>,
+    pub text_system: Rc<WindowTextSystem>,
     pub text_style: TextStyle,
     pub origin: Point<Pixels>,
     pub positions: &'a [GutterLinePosition],
@@ -240,7 +240,7 @@ pub fn gutter_line_plan_run(plan: &GutterLinePlan, text_style: &TextStyle) -> Te
 }
 
 pub fn build_gutter_lines_from_plans(
-    text_system: Arc<WindowTextSystem>,
+    text_system: Rc<WindowTextSystem>,
     text_style: &TextStyle,
     font_size: Pixels,
     plans: &[GutterLinePlan],

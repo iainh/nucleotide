@@ -44,7 +44,7 @@ fn pump(core: &Entity<Application>, cx: &mut gpui::VisualTestContext) {
         );
     });
     cx.run_until_parked();
-    cx.update(|window, cx| window.draw(cx).clear());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
 #[track_caller]
@@ -368,7 +368,7 @@ fn commit_review_stages_lines_clicked_while_an_earlier_stage_runs(cx: &mut gpui:
 
     // The first stage waits for the buffer to save; the second click lands meanwhile.
     click_line(cx, "commit-row-0-false-0");
-    cx.update(|window, cx| window.draw(cx).clear());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
     click_line(cx, "commit-row-0-false-3");
     wait_for(&core, cx, |_| {
         git(root.path(), &["show", ":file.txt"]) == "first\nalpha\nbeta\nlast\n"
@@ -395,7 +395,7 @@ fn commit_review_stages_a_file_clicked_while_a_line_stage_runs(cx: &mut gpui::Te
 
     // The line stage waits for the buffer to save; the file checkbox lands meanwhile.
     click_line(cx, "commit-row-0-false-0");
-    cx.update(|window, cx| window.draw(cx).clear());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
     click_line(cx, "changes-stage-0");
     wait_for(&core, cx, |_| {
         git(root.path(), &["show", ":file.txt"]) == "first\nalpha\nbeta\nlast\n"
@@ -432,12 +432,12 @@ fn long_diffs_scroll_to_their_last_change_in_both_layouts(cx: &mut gpui::TestApp
         let position = point(header.center().x, header.bottom() + px(40.0));
         for direction in [-1.0, 1.0] {
             for _ in 0..60 {
-                cx.simulate_event(gpui::ScrollWheelEvent {
+                cx.simulate_event(gpui::ScrollEvent {
                     position,
                     delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(400.0 * direction))),
                     ..Default::default()
                 });
-                cx.update(|window, cx| window.draw(cx).clear());
+                cx.update(|window, cx| window.draw(cx).clear(cx));
             }
             let row = if direction < 0.0 {
                 "commit-row-0-false-588"
@@ -519,7 +519,7 @@ fn commit_review_shows_one_file_and_brackets_move_between_files(cx: &mut gpui::T
     // Mouse scrolling must not orphan the focused file's key dispatch path.
     cx.simulate_keystrokes("k k k");
     let position = cx.debug_bounds("commit-row-19-false-1").unwrap().center();
-    cx.simulate_event(gpui::ScrollWheelEvent {
+    cx.simulate_event(gpui::ScrollEvent {
         position,
         delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(50_000.0))),
         ..Default::default()

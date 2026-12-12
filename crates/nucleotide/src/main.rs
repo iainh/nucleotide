@@ -822,6 +822,7 @@ fn window_options(
         )),
         icon: None,
         tabbing_identifier: None,
+        ..Default::default()
     }
 }
 
@@ -1244,7 +1245,7 @@ fn gui_main(
                 opened_by_new_window,
             );
 
-            let window = cx.open_window(options, |#[allow(unused)] window, cx| {
+            let open_window = cx.open_window(options, move |#[allow(unused)] window, cx| {
                 let input = cx.new(|_| nucleotide::application::Input);
 
                 let input_1 = input.clone();
@@ -1547,24 +1548,29 @@ fn gui_main(
                 workspace
             });
 
-            #[cfg(target_os = "windows")]
-            match window {
-                Ok(window) => {
-                    // GPUI draws once before open_window returns. Revealing the HWND
-                    // here prevents DWM from composing a shadow-only startup frame.
-                    if let Err(error) = window.update(cx, |_, window, cx| {
-                        workspace::activate_window(window, cx);
-                    }) {
-                        warn!(error = %error, "Failed to show the startup window");
-                    }
-                }
-                Err(error) => error!(error = %error, "Failed to open the startup window"),
-            }
+            cx.spawn(async move |#[allow(unused)] cx| {
+                let window = open_window.await;
 
-            #[cfg(not(target_os = "windows"))]
-            if let Err(error) = window {
-                error!(error = %error, "Failed to open the startup window");
-            }
+                #[cfg(target_os = "windows")]
+                match window {
+                    Ok(window) => {
+                        // GPUI draws once before the open task resolves. Revealing the
+                        // HWND here prevents DWM from composing a shadow-only startup frame.
+                        if let Err(error) = window.update(cx, |_, window, cx| {
+                            workspace::activate_window(window, cx);
+                        }) {
+                            warn!(error = %error, "Failed to show the startup window");
+                        }
+                    }
+                    Err(error) => error!(error = %error, "Failed to open the startup window"),
+                }
+
+                #[cfg(not(target_os = "windows"))]
+                if let Err(error) = window {
+                    error!(error = %error, "Failed to open the startup window");
+                }
+            })
+            .detach();
         }
     })
 }

@@ -4,7 +4,7 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, ClickEvent, InteractiveElement, IntoElement, MouseDownEvent, ParentElement,
-    Pixels, RenderOnce, ScrollHandle, ScrollWheelEvent, SharedString, StatefulInteractiveElement,
+    Pixels, RenderOnce, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement,
     Styled, Window, div, px,
 };
 use helix_core::diagnostic::Severity as DiagnosticSeverity;
@@ -26,7 +26,7 @@ use crate::tab::{DraggedTab, Tab, TabId, TabPosition, fluent_tabs_enabled, tab_c
 type TabEventHandler = Arc<dyn Fn(TabId, &mut Window, &mut App) + 'static>;
 type TabContextMenuHandler = Arc<dyn Fn(TabId, &MouseDownEvent, &mut Window, &mut App) + 'static>;
 type EmptyTabBarClickHandler = Arc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
-type TabBarScrollWheelHandler = Arc<dyn Fn(&ScrollWheelEvent, &mut Window, &mut App) + 'static>;
+type TabBarScrollWheelHandler = Arc<dyn Fn(&ScrollEvent, &mut Window, &mut App) + 'static>;
 type TabDropHandler = Arc<dyn Fn(&DraggedTab, Option<TabId>, &mut Window, &mut App)>;
 
 const MAX_TAB_TITLE_LEN: usize = 24;
@@ -203,7 +203,7 @@ struct TabStripOptions {
     tabs: Vec<Tab>,
     scroll_handle: Option<ScrollHandle>,
     on_empty_double_click: Option<EmptyTabBarClickHandler>,
-    on_scroll_wheel: Option<TabBarScrollWheelHandler>,
+    on_scroll: Option<TabBarScrollWheelHandler>,
     on_drop: Option<TabDropHandler>,
     forced_pin_state: Option<bool>,
     window_drag: bool,
@@ -235,7 +235,7 @@ pub struct TabBar {
     /// Callback when empty tab strip space is double-clicked
     on_empty_double_click: Option<EmptyTabBarClickHandler>,
     /// Callback when the scrollable unpinned tab strip is manually scrolled
-    on_scroll_wheel: Option<TabBarScrollWheelHandler>,
+    on_scroll: Option<TabBarScrollWheelHandler>,
     /// Render pinned tabs in a separate row when both pinned and unpinned tabs exist
     show_pinned_tabs_in_separate_row: bool,
     /// Controls close button visibility for unpinned tabs
@@ -301,7 +301,7 @@ impl TabBar {
             on_tab_double_click: None,
             on_tab_context_menu: None,
             on_empty_double_click: None,
-            on_scroll_wheel: None,
+            on_scroll: None,
             show_pinned_tabs_in_separate_row: false,
             show_close_button: TabCloseButtonVisibility::default(),
             close_position: TabClosePosition::default(),
@@ -371,9 +371,9 @@ impl TabBar {
 
     pub fn with_scroll_wheel_handler(
         mut self,
-        handler: impl Fn(&ScrollWheelEvent, &mut Window, &mut App) + 'static,
+        handler: impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.on_scroll_wheel = Some(Arc::new(handler));
+        self.on_scroll = Some(Arc::new(handler));
         self
     }
 
@@ -743,7 +743,7 @@ impl TabBar {
             .any(|doc| active_doc_id == Some(doc.id));
         let scroll_handle = self.scroll_handle;
         let on_empty_double_click = self.on_empty_double_click;
-        let on_scroll_wheel = self.on_scroll_wheel;
+        let on_scroll = self.on_scroll;
         let start_children = self.start_children;
         let end_children = self.end_children;
         let pinned_scroll_separator = scroll_handle.as_ref().is_some_and(|scroll_handle| {
@@ -766,7 +766,7 @@ impl TabBar {
             tabs: unpinned_tabs,
             scroll_handle,
             on_empty_double_click,
-            on_scroll_wheel,
+            on_scroll,
             on_drop: self.pane_drag_drop.map(|(_, on_drop)| on_drop),
             forced_pin_state: None,
             window_drag: self.window_drag,
@@ -977,7 +977,7 @@ impl TabBar {
                 .any(|doc| doc.is_pinned && Some(doc.id) == self.active_doc_id);
         let scroll_handle = self.scroll_handle;
         let on_empty_double_click = self.on_empty_double_click;
-        let on_scroll_wheel = self.on_scroll_wheel;
+        let on_scroll = self.on_scroll;
         let start_children = self.start_children;
         let end_children = self.end_children;
         let row_height = tab_container_height(*tokens);
@@ -989,7 +989,7 @@ impl TabBar {
             tabs: pinned_tabs,
             scroll_handle: None,
             on_empty_double_click: on_empty_double_click.clone(),
-            on_scroll_wheel: None,
+            on_scroll: None,
             on_drop: on_drop.clone(),
             forced_pin_state: Some(true),
             // Only the first row shares the native title bar.
@@ -1002,7 +1002,7 @@ impl TabBar {
             tabs: unpinned_tabs,
             scroll_handle,
             on_empty_double_click,
-            on_scroll_wheel,
+            on_scroll,
             on_drop,
             forced_pin_state: Some(false),
             window_drag: false,
@@ -1055,9 +1055,9 @@ impl TabBar {
             .when_some(options.scroll_handle, |strip, scroll_handle| {
                 strip.track_scroll(&scroll_handle)
             })
-            .when_some(options.on_scroll_wheel, |strip, on_scroll_wheel| {
-                strip.on_scroll_wheel(move |event, window, cx| {
-                    on_scroll_wheel(event, window, cx);
+            .when_some(options.on_scroll, |strip, on_scroll| {
+                strip.on_scroll(move |event, window, cx| {
+                    on_scroll(event, window, cx);
                 })
             })
             .children(options.tabs)
@@ -1314,7 +1314,7 @@ mod tests {
         assert!(tab_bar.on_tab_toggle_readonly.is_some());
         assert!(tab_bar.on_tab_double_click.is_some());
         assert!(tab_bar.on_empty_double_click.is_some());
-        assert!(tab_bar.on_scroll_wheel.is_some());
+        assert!(tab_bar.on_scroll.is_some());
     }
 
     #[test]

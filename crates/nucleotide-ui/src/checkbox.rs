@@ -402,7 +402,7 @@ mod tests {
         let tooltip_shown = |cx: &mut VisualTestContext| {
             cx.update(|window, cx| {
                 window.refresh();
-                window.draw(cx).clear();
+                window.draw(cx).clear(cx);
             });
             cx.debug_bounds("text-tooltip").is_some()
         };

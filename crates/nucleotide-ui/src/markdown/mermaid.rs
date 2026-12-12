@@ -333,7 +333,8 @@ fn render_svg(
     text_system: Arc<TextSystem>,
     font_family: SharedString,
 ) -> Result<String> {
-    let text_system = gpui::WindowTextSystem::new(text_system);
+    // The measurer must be `Sync`; the window text system's layout caches are not.
+    let text_system = std::sync::Mutex::new(gpui::WindowTextSystem::new(text_system));
     let measurer = DeterministicTextMeasurer::default().with_width_callback(move |text, style| {
         let mut font = font(font_family.clone());
         font.weight = gpui::FontWeight(match style.font_weight.as_deref() {
@@ -360,6 +361,8 @@ fn render_svg(
                 };
                 f64::from(f32::from(
                     text_system
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
                         .layout_line(line, px(style.font_size as f32), &[run], None)
                         .width,
                 ))

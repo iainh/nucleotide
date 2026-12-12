@@ -2,8 +2,8 @@
 // ABOUTME: Paints with the layout already synchronized by the native editor surface
 
 use gpui::{
-    App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement, LayoutId,
-    Pixels, Style as GpuiStyle, Window, relative,
+    App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId, Pixels,
+    Style as GpuiStyle, Window, relative,
 };
 
 use crate::EditorLayout;
@@ -19,17 +19,6 @@ where
 {
     pub fn new(layout: EditorLayout, paint: P) -> Self {
         Self { layout, paint }
-    }
-}
-
-impl<P> IntoElement for EditorDocumentElement<P>
-where
-    P: FnMut(Bounds<Pixels>, &EditorLayout, &mut Window, &mut App) + 'static,
-{
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 
@@ -91,7 +80,9 @@ where
 mod tests {
     use std::{cell::Cell, rc::Rc};
 
-    use gpui::{ParentElement as _, Styled as _, TestAppContext, div, point, px, size};
+    use gpui::{
+        IntoElement as _, ParentElement as _, Styled as _, TestAppContext, div, point, px, size,
+    };
 
     use super::*;
 

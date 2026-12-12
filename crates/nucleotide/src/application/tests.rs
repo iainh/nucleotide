@@ -1349,8 +1349,8 @@ fn completion_overlay_passes_outside_mouse_input_to_editor(cx: &mut gpui::TestAp
     use crate::overlay::{OverlayView, WorkspaceLayoutInfo};
     use gpui::{
         Context, FocusHandle, InteractiveElement, IntoElement, Modifiers, MouseButton,
-        ParentElement, Render, ScrollDelta, ScrollHandle, ScrollWheelEvent,
-        StatefulInteractiveElement, Styled, Window, div, point, px, size,
+        ParentElement, Render, ScrollDelta, ScrollEvent, ScrollHandle, StatefulInteractiveElement,
+        Styled, Window, div, point, px, size,
     };
 
     struct Harness {
@@ -1422,7 +1422,7 @@ fn completion_overlay_passes_outside_mouse_input_to_editor(cx: &mut gpui::TestAp
     cx.refresh().unwrap();
 
     // Popup wheel events must not scroll the editor underneath it.
-    cx.simulate_event(ScrollWheelEvent {
+    cx.simulate_event(ScrollEvent {
         position: point(px(90.0), px(90.0)),
         delta: ScrollDelta::Pixels(point(px(0.0), px(-48.0))),
         ..Default::default()
@@ -1438,7 +1438,7 @@ fn completion_overlay_passes_outside_mouse_input_to_editor(cx: &mut gpui::TestAp
     });
 
     let outside = point(px(90.0), px(400.0));
-    cx.simulate_event(ScrollWheelEvent {
+    cx.simulate_event(ScrollEvent {
         position: outside,
         delta: ScrollDelta::Pixels(point(px(0.0), px(-48.0))),
         ..Default::default()
@@ -1963,7 +1963,7 @@ fn system_chrome_keeps_editor_bounds_in_sync_when_resized_or_sidebar_hidden(
         cx.simulate_resize(size(px(width), px(height)));
         cx.run_until_parked();
         let status_height = cx.update(|window, cx| {
-            window.draw(cx).clear();
+            window.draw(cx).clear(cx);
             cx.global::<nucleotide_ui::Theme>()
                 .tokens
                 .sizes
@@ -2048,7 +2048,7 @@ fn fluent_splits_keep_a_resizable_shell_gutter(cx: &mut gpui::TestAppContext) {
         });
         cx.simulate_resize(size(px(900.0), px(600.0)));
         cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
         let first_pane = workspace.read_with(cx, |workspace, _| {
             workspace.pane_id_for_slot(first_slot).unwrap()
         });
@@ -2070,7 +2070,7 @@ fn fluent_splits_keep_a_resizable_shell_gutter(cx: &mut gpui::TestAppContext) {
             core.editor.tree.focus
         });
         cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
         let second_pane = workspace.read_with(cx, |workspace, _| {
             workspace.pane_id_for_slot(second_slot).unwrap()
         });
@@ -2099,7 +2099,7 @@ fn fluent_splits_keep_a_resizable_shell_gutter(cx: &mut gpui::TestAppContext) {
             };
         cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
         // The mouse-down render installs the workspace's drag listeners.
-        cx.update(|window, cx| window.draw(cx).clear());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
         // GPUI consumes the move that starts its drag; continue the pointer
         // path afterwards, as a real divider drag does.
         cx.simulate_mouse_move(
@@ -2107,12 +2107,12 @@ fn fluent_splits_keep_a_resizable_shell_gutter(cx: &mut gpui::TestAppContext) {
             MouseButton::Left,
             Modifiers::none(),
         );
-        cx.update(|window, cx| window.draw(cx).clear());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
-        cx.update(|window, cx| window.draw(cx).clear());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
         cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
         let resized_first = cx.debug_bounds(first_selector).unwrap();
         let resized_second = cx.debug_bounds(second_selector).unwrap();
         let (movement, gap) = if horizontal {
@@ -2183,7 +2183,7 @@ fn fluent_selected_tab_close_target_respects_hover_and_hidden_preferences(
         );
         cx.run_until_parked();
         cx.update(|window, cx| {
-            window.draw(cx).clear();
+            window.draw(cx).clear(cx);
         });
         let bounds = cx.debug_bounds(selector).expect("selected tab rendered");
         // Inside the 24 px close target, to the left of the old 16 px hit area:
@@ -2218,7 +2218,7 @@ fn external_file_drop_opens_files_only_on_submit(cx: &mut gpui::TestAppContext) 
     fs::write(&last, "second dropped document\n").unwrap();
     let (core, _workspace, cx) = new_test_workspace(cx, &original);
     let position = cx.update(|window, cx| {
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
         let size = window.viewport_size();
         gpui::point(size.width / 2.0, size.height / 2.0)
     });
@@ -2258,7 +2258,7 @@ fn external_file_drop_opens_files_only_on_submit(cx: &mut gpui::TestAppContext) 
             paths: paths.clone(),
         });
         cx.update(|window, cx| {
-            window.draw(cx).clear();
+            window.draw(cx).clear(cx);
         });
         cx.simulate_event(FileDropEvent::Submit { position });
         cx.run_until_parked();
@@ -2294,7 +2294,7 @@ fn external_file_drop_opens_files_only_on_submit(cx: &mut gpui::TestAppContext) 
         paths: ExternalPaths([local_only].into_iter().collect()),
     });
     cx.update(|window, cx| {
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
     });
     cx.simulate_event(FileDropEvent::Submit { position });
     cx.run_until_parked();
@@ -2338,7 +2338,7 @@ fn tab_copy_actions_preserve_unicode_paths(cx: &mut gpui::TestAppContext) {
     ] {
         cx.write_to_clipboard(gpui::ClipboardItem::new_string("unchanged".into()));
         cx.update(|window, cx| {
-            window.draw(cx).clear();
+            window.draw(cx).clear(cx);
         });
         let position = cx.debug_bounds(tab).unwrap().center();
         cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
@@ -2766,7 +2766,7 @@ fn split_tabs_transfer_through_drag_and_drop(cx: &mut gpui::TestAppContext) {
     let right = core.read_with(cx, |core, _| core.editor.tree.focus);
     assert_ne!(left, right);
     cx.update(|window, cx| {
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
     });
 
     // Selectors locate public tab hitboxes; clicks and drops exercise the
@@ -2786,7 +2786,7 @@ fn split_tabs_transfer_through_drag_and_drop(cx: &mut gpui::TestAppContext) {
     cx.simulate_mouse_move(start, None, Modifiers::none());
     cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
     cx.update(|window, cx| {
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
     });
     core.read_with(cx, |core, _| {
         assert_eq!(core.editor.tree.focus, right);
@@ -2798,7 +2798,7 @@ fn split_tabs_transfer_through_drag_and_drop(cx: &mut gpui::TestAppContext) {
         Modifiers::none(),
     );
     cx.update(|window, cx| {
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
     });
     core.read_with(cx, |core, _| {
         assert_eq!(core.editor.tree.focus, right);
@@ -2806,12 +2806,12 @@ fn split_tabs_transfer_through_drag_and_drop(cx: &mut gpui::TestAppContext) {
     });
     cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
     cx.update(|window, cx| {
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
     });
     cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
     cx.run_until_parked();
     cx.update(|window, cx| {
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
     });
     core.read_with(cx, |core, _| {
         assert_eq!(core.editor.tree.views().count(), 2);
@@ -2854,14 +2854,14 @@ fn split_tabs_transfer_through_drag_and_drop(cx: &mut gpui::TestAppContext) {
             MouseButton::Left,
             Modifiers::none(),
         );
-        cx.update(|window, cx| window.draw(cx).clear());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.simulate_mouse_move(outside, MouseButton::Left, Modifiers::none());
         if escape {
             cx.simulate_keystrokes("escape");
         }
         cx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::none());
         cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
 
         cx.simulate_keystrokes("i");
         cx.simulate_input("kept");
@@ -2908,7 +2908,7 @@ fn split_tabs_transfer_through_drag_and_drop(cx: &mut gpui::TestAppContext) {
     cx.simulate_keystrokes("escape ctrl-w v");
     let copy = core.read_with(cx, |core, _| core.editor.tree.focus);
     cx.update(|window, cx| {
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
     });
     let copy_pane =
         workspace.read_with(cx, |workspace, _| workspace.pane_id_for_slot(copy).unwrap());
@@ -2922,7 +2922,7 @@ fn split_tabs_transfer_through_drag_and_drop(cx: &mut gpui::TestAppContext) {
         assert!(core.editor.documents[&alpha].is_modified());
     });
     cx.update(|window, cx| {
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
     });
     let point = cx.debug_bounds(alpha_right).unwrap().center();
     cx.simulate_mouse_down(point, MouseButton::Middle, Modifiers::none());
@@ -2960,7 +2960,7 @@ fn pane_edge_drag_previews_and_splits_only_the_destination(cx: &mut gpui::TestAp
             (source, alpha, beta)
         });
         cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
         let (target, sibling) = core.update(cx, |core, cx| {
             core.editor.switch(alpha, Action::VerticalSplit);
             let target = core.editor.tree.focus;
@@ -2974,7 +2974,7 @@ fn pane_edge_drag_previews_and_splits_only_the_destination(cx: &mut gpui::TestAp
         });
         let draw = |cx: &mut gpui::VisualTestContext| {
             cx.run_until_parked();
-            cx.update(|window, cx| window.draw(cx).clear());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
         };
         draw(cx);
         let [source_pane, target_pane, sibling_pane] = workspace.read_with(cx, |workspace, _| {
@@ -3173,7 +3173,7 @@ fn pane_tab_drag_creates_first_split(cx: &mut gpui::TestAppContext) {
             });
             let draw = |cx: &mut gpui::VisualTestContext| {
                 cx.run_until_parked();
-                cx.update(|window, cx| window.draw(cx).clear());
+                cx.update(|window, cx| window.draw(cx).clear(cx));
             };
             draw(cx);
             let source_pane = workspace.read_with(cx, |workspace, _| {
@@ -3446,7 +3446,7 @@ fn clicking_the_editor_cancels_a_pending_key_sequence(cx: &mut gpui::TestAppCont
     let slot = core.read_with(cx, |core, _| core.editor.tree.focus);
     let pane = workspace.read_with(cx, |workspace, _| workspace.pane_id_for_slot(slot).unwrap());
     let selector = Box::leak(format!("editor-pane-{pane:?}").into_boxed_str());
-    cx.update(|window, cx| window.draw(cx).clear());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
     let body = cx.debug_bounds(selector).expect("editor pane rendered");
 
     cx.simulate_keystrokes("space");
@@ -3478,7 +3478,7 @@ fn focus_returned_to_the_workspace_reaches_the_editor(cx: &mut gpui::TestAppCont
     cx.update(|window, cx| {
         let handle = workspace.focus_handle(cx);
         window.focus(&handle, cx);
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
     });
     cx.run_until_parked();
     cx.simulate_keystrokes("i");
@@ -3603,7 +3603,7 @@ fn workspace_focus_follows_splits_and_overlay_dismissal_without_stealing_tree_fo
     // GPUI traversal into a split must activate it even without a pointer event.
     cx.update(|window, cx| {
         window.focus(&right_focus, cx);
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
     });
     cx.run_until_parked();
     core.read_with(cx, |core, _| assert_eq!(core.editor.tree.focus, right_view));
@@ -3611,7 +3611,7 @@ fn workspace_focus_follows_splits_and_overlay_dismissal_without_stealing_tree_fo
     // The terminal must retain focus even before its async model is registered.
     cx.dispatch_action(crate::actions::workspace::ToggleTerminal);
     cx.update(|window, cx| {
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
     });
     cx.run_until_parked();
     cx.update(|window, cx| {
@@ -3627,7 +3627,7 @@ fn workspace_focus_follows_splits_and_overlay_dismissal_without_stealing_tree_fo
     // A repeated terminal action opens another shell instead of hiding the dock.
     cx.dispatch_action(crate::actions::workspace::ToggleTerminal);
     cx.update(|window, cx| {
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
     });
     cx.run_until_parked();
     cx.update(|window, cx| {
@@ -3643,7 +3643,7 @@ fn workspace_focus_follows_splits_and_overlay_dismissal_without_stealing_tree_fo
         cx.update(|_, cx| cx.global::<FocusCoordinator>().terminal_focus().unwrap());
     cx.simulate_keystrokes("ctrl-`");
     cx.update(|window, cx| {
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
     });
     cx.run_until_parked();
     cx.update(|window, cx| {
