@@ -433,6 +433,7 @@ impl RenderOnce for WindowControls {
             .flex()
             .flex_row()
             .id("window-controls")
+            .debug_selector(|| "window-controls".into())
             .absolute()
             .top_0()
             .bottom_0()

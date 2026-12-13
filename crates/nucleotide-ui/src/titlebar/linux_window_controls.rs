@@ -341,6 +341,7 @@ impl RenderOnce for LinuxWindowControls {
             .flex_row()
             .flex_none()
             .id("linux-window-controls")
+            .debug_selector(|| "linux-window-controls".into())
             .h_full()
             .px_2()
             .items_center()

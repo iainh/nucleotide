@@ -215,6 +215,10 @@ impl LinuxTitlebar {
         }
 
         let button_layout = self.platform_info.button_layout;
+        // Wayland windows start client-decorated and may switch once the
+        // compositor answers, so follow the live mode: with server-side
+        // decorations the window manager already draws these controls.
+        let client_decorated = matches!(window.window_decorations(), Decorations::Client { .. });
 
         // Do not apply rounded corners on Linux. Many compositors already
         // round the window, and an extra clip here causes corner artifacts.
@@ -233,16 +237,18 @@ impl LinuxTitlebar {
         for slot in slot_order(button_layout) {
             titlebar = match slot {
                 TitlebarSlot::WindowControls => {
-                    // Always show window controls on Linux, even when
-                    // maximized or fullscreen: some WMs use fullscreen as a
-                    // stand-in for maximize, and hiding the controls makes it
-                    // impossible to restore the window.
-                    titlebar.child(LinuxWindowControls::new(TitleBarTokens {
-                        background: self.style.background,
-                        foreground: self.style.foreground,
-                        border: self.style.border,
-                        height: self.style.height,
-                    }))
+                    // Keep client-side controls even when maximized or
+                    // fullscreen: some WMs use fullscreen as a stand-in for
+                    // maximize, and hiding the controls makes it impossible
+                    // to restore the window.
+                    titlebar.when(client_decorated, |titlebar| {
+                        titlebar.child(LinuxWindowControls::new(TitleBarTokens {
+                            background: self.style.background,
+                            foreground: self.style.foreground,
+                            border: self.style.border,
+                            height: self.style.height,
+                        }))
+                    })
                 }
                 TitlebarSlot::ApplicationMenu => titlebar
                     .when_some(application_menu.clone(), |titlebar, menu| {

@@ -240,15 +240,60 @@ impl Render for PlatformTitleBar {
                         )
                     }),
             )
-            // Always add window controls on Linux/Windows. macOS uses native controls.
+            // macOS uses native traffic lights, and a Linux window manager that
+            // provides server-side decorations draws its own controls.
             .map(|title_bar| match self.platform_style {
-                PlatformStyle::Mac => {
-                    // macOS uses native traffic lights, no custom controls needed
-                    title_bar
-                }
+                PlatformStyle::Mac => title_bar,
+                PlatformStyle::Linux if matches!(decorations, Decorations::Server) => title_bar,
                 PlatformStyle::Linux | PlatformStyle::Windows => title_bar.child(
                     WindowControls::new(self.platform_style).with_titlebar_tokens(titlebar_tokens),
                 ),
             })
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use gpui::{
+        AppContext as _, Context, Decorations, Entity, IntoElement, ParentElement as _, Render,
+        TestAppContext, Tiling, Window, div,
+    };
+
+    use super::PlatformTitleBar;
+
+    struct Root(Entity<PlatformTitleBar>);
+
+    impl Render for Root {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().child(self.0.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn window_controls_follow_the_negotiated_decorations(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(crate::Theme::from_tokens(crate::DesignTokens::dark())));
+        let (_, cx) =
+            cx.add_window_view(|_, cx| Root(cx.new(|_| PlatformTitleBar::new("titlebar"))));
+        let window = cx.update(|window, _| window.window_handle());
+        let controls_shown = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.debug_bounds("linux-window-controls").is_some()
+                || cx.debug_bounds("window-controls").is_some()
+        };
+
+        // Wayland windows start client-decorated, then the compositor may
+        // choose to draw the frame itself.
+        cx.simulate_window_decorations_change(
+            window,
+            Decorations::Client {
+                tiling: Tiling::default(),
+            },
+        );
+        assert!(controls_shown(cx));
+        cx.simulate_window_decorations_change(window, Decorations::Server);
+        assert!(!controls_shown(cx));
     }
 }
