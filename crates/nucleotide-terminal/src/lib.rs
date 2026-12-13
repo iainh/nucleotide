@@ -519,12 +519,14 @@ pub mod session {
                                 if let Some(frame) = engine.take_frame() {
                                     let _ = tx.blocking_send(frame);
                                 }
-                                let _ = tx.blocking_send(FramePayload::OutputComplete);
+                                // Mark EOF before announcing it, so a consumer
+                                // that sees OutputComplete can read the exit code.
                                 let (lock, cv) = &*eof_after_parse;
                                 if let Ok(mut eof) = lock.lock() {
                                     *eof = true;
                                     cv.notify_all();
                                 }
+                                let _ = tx.blocking_send(FramePayload::OutputComplete);
                                 output_complete = true;
                                 needs_frame = false;
                             }
@@ -560,12 +562,12 @@ pub mod session {
                 }
                 let _ = tx.try_send(FramePayload::Raw(buf[..n].to_vec()));
             }
-            let _ = tx.blocking_send(FramePayload::OutputComplete);
             let (lock, cv) = &*eof_for_reader;
             if let Ok(mut eof) = lock.lock() {
                 *eof = true;
                 cv.notify_all();
             }
+            let _ = tx.blocking_send(FramePayload::OutputComplete);
         });
 
         Pipeline {
