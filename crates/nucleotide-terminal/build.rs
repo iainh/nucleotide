@@ -35,6 +35,11 @@ fn copy_if_changed(source: &Path, destination: &Path) {
         return;
     }
 
+    // A clean build may run this script before Cargo has created `deps`.
+    if let Some(parent) = destination.parent() {
+        std::fs::create_dir_all(parent)
+            .unwrap_or_else(|error| panic!("failed to create {}: {error}", parent.display()));
+    }
     std::fs::copy(source, destination).unwrap_or_else(|error| {
         panic!(
             "failed to copy {} to {}: {error}",
