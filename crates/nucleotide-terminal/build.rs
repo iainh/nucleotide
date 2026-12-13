@@ -16,9 +16,12 @@ fn main() {
     println!("cargo:rerun-if-changed={}", source.display());
 
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR must be set"));
+    // OUT_DIR is `<profile>/build/<package>-<hash>/out`, or since Cargo 1.100
+    // `<profile>/build/<package>/<hash>/out`; the profile owns `build`.
     let profile_dir = out_dir
         .ancestors()
-        .nth(3)
+        .find(|dir| dir.file_name().is_some_and(|name| name == "build"))
+        .and_then(Path::parent)
         .expect("OUT_DIR must be inside a Cargo profile directory");
 
     copy_if_changed(&source, &profile_dir.join("ghostty-vt.dll"));
