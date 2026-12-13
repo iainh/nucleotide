@@ -102,7 +102,7 @@ pub(super) fn paint(
         return false;
     };
     window
-        .paint_image(bounds, Default::default(), image, 0, false)
+        .paint_image(bounds, bounds, Default::default(), image, 0, false)
         .is_ok()
 }
 
