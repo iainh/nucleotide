@@ -117,6 +117,73 @@ pub(crate) fn picker_preview_highlights(
     Some(spans)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FallbackPreviewToken {
+    Keyword,
+    String,
+    Number,
+    Comment,
+}
+
+/// Coarse token ranges for a preview whose language has no loaded grammar:
+/// a trailing line comment, double-quoted strings, keywords, and numbers.
+fn fallback_preview_tokens(
+    text: &str,
+    comment_marker: Option<&str>,
+    keywords: &[&str],
+) -> Vec<(std::ops::Range<usize>, FallbackPreviewToken)> {
+    let mut tokens = Vec::new();
+    let mut line_start = 0;
+    for line in text.split_inclusive('\n') {
+        let content = line.trim_end_matches(['\n', '\r']);
+        let code_len = comment_marker
+            .and_then(|marker| content.find(marker))
+            .unwrap_or(content.len());
+        let code = &content[..code_len];
+        let mut chars = code.char_indices().peekable();
+        while let Some((start, ch)) = chars.next() {
+            if ch == '"' {
+                // An unterminated string leaves the rest of the code plain.
+                let Some(close) = code[start + 1..].find('"') else {
+                    break;
+                };
+                let end = start + 1 + close + 1;
+                tokens.push((
+                    line_start + start..line_start + end,
+                    FallbackPreviewToken::String,
+                ));
+                while chars.next_if(|(index, _)| *index < end).is_some() {}
+            } else if ch.is_alphanumeric() || ch == '_' {
+                let mut end = start + ch.len_utf8();
+                while let Some((index, next)) =
+                    chars.next_if(|(_, next)| next.is_alphanumeric() || *next == '_')
+                {
+                    end = index + next.len_utf8();
+                }
+                let word = &code[start..end];
+                let token = if keywords.contains(&word) {
+                    Some(FallbackPreviewToken::Keyword)
+                } else if word.chars().all(|c| c.is_ascii_digit()) {
+                    Some(FallbackPreviewToken::Number)
+                } else {
+                    None
+                };
+                if let Some(token) = token {
+                    tokens.push((line_start + start..line_start + end, token));
+                }
+            }
+        }
+        if code_len < content.len() {
+            tokens.push((
+                line_start + code_len..line_start + content.len(),
+                FallbackPreviewToken::Comment,
+            ));
+        }
+        line_start += line.len();
+    }
+    tokens
+}
+
 fn picker_buffer_preview_text(text: &helix_core::Rope) -> String {
     let limit = nucleotide_ui::picker_view::PICKER_PREVIEW_MAX_BYTES.min(text.len_bytes());
     let end = text.byte_to_char(limit);
@@ -1600,129 +1667,34 @@ impl OverlayView {
                                 }
 
                                 if !used_loader {
-                                    for line in text.lines() {
-                                        // Handle line comments (// or # for py/toml)
-                                        // Handle line comments (// or # for py/toml)
-                                        let (code_part, comment_part): (&str, Option<&str>) =
-                                            if rust_like {
-                                                if let Some(idx) = line.find("//") {
-                                                    (&line[..idx], Some(&line[idx..]))
-                                                } else {
-                                                    (line, None)
-                                                }
-                                            } else if py_like || toml_like {
-                                                if let Some(idx) = line.find('#') {
-                                                    (&line[..idx], Some(&line[idx..]))
-                                                } else {
-                                                    (line, None)
-                                                }
-                                            } else {
-                                                (line, None)
-                                            };
-
-                                        // Tokenize strings in code_part (simple double-quoted)
-                                        let mut row = div();
-                                        let mut rest = code_part;
-                                        while let Some(start) = rest.find('"') {
-                                            let (before, after_start) = rest.split_at(start);
-                                            // Find closing quote
-                                            if let Some(end_rel) = after_start[1..].find('"') {
-                                                let end = 1 + end_rel; // position of closing quote relative to after_start
-                                                // before
-                                                if !before.is_empty() {
-                                                    row = row.child(before.to_string());
-                                                }
-                                                // string token
-                                                let tok = &after_start[..=end];
-                                                let mut s = div().child(tok.to_string());
-                                                if let Some(c) = str_color {
-                                                    s = s.text_color(c);
-                                                }
-                                                row = row.child(s);
-                                                // advance
-                                                rest = &after_start[end + 1..];
-                                            } else {
-                                                // no closing quote; push remainder and break
-                                                row = row.child(rest.to_string());
-                                                rest = "";
-                                                break;
-                                            }
-                                        }
-                                        if !rest.is_empty() {
-                                            row = row.child(rest.to_string());
-                                        }
-
-                                        // Apply simple keyword and number coloring on the assembled row children if plain text
-                                        // For simplicity, re-render a plain span with coarse keyword/number highlighting when no strings were found
-                                        if !code_part.contains('"') {
-                                            // Split by whitespace and punctuation
-                                            let mut buf = String::new();
-                                            let mut styled_row = div();
-                                            for ch in code_part.chars() {
-                                                if ch.is_alphanumeric() || ch == '_' {
-                                                    buf.push(ch);
-                                                } else {
-                                                    // flush word with style if keyword/number
-                                                    if !buf.is_empty() {
-                                                        let word = buf.clone();
-                                                        if keywords.contains(&word.as_str()) {
-                                                            let mut span = div().child(word);
-                                                            if let Some(c) = kw_color {
-                                                                span = span.text_color(c);
-                                                            }
-                                                            styled_row = styled_row.child(span);
-                                                            buf.clear();
-                                                        } else if word
-                                                            .chars()
-                                                            .all(|c| c.is_ascii_digit())
-                                                        {
-                                                            let mut span = div().child(word);
-                                                            if let Some(c) = num_color {
-                                                                span = span.text_color(c);
-                                                            }
-                                                            styled_row = styled_row.child(span);
-                                                            buf.clear();
-                                                        } else {
-                                                            styled_row = styled_row
-                                                                .child(std::mem::take(&mut buf));
-                                                        }
-                                                    }
-                                                    // punctuation
-                                                    styled_row = styled_row.child(ch.to_string());
-                                                }
-                                            }
-                                            if !buf.is_empty() {
-                                                let word = std::mem::take(&mut buf);
-                                                if keywords.contains(&word.as_str()) {
-                                                    let mut span = div().child(word);
-                                                    if let Some(c) = kw_color {
-                                                        span = span.text_color(c);
-                                                    }
-                                                    styled_row = styled_row.child(span);
-                                                } else if word.chars().all(|c| c.is_ascii_digit()) {
-                                                    let mut span = div().child(word);
-                                                    if let Some(c) = num_color {
-                                                        span = span.text_color(c);
-                                                    }
-                                                    styled_row = styled_row.child(span);
-                                                } else {
-                                                    styled_row = styled_row.child(word);
-                                                }
-                                            }
-                                            row = styled_row;
-                                        }
-
-                                        // Append comment part with comment color
-                                        if let Some(cmt) = comment_part {
-                                            let mut cspan = div().child(cmt.to_string());
-                                            if let Some(c) = com_color {
-                                                cspan = cspan.text_color(c);
-                                            }
-                                            row = row.child(cspan);
-                                        }
-
-                                        container = container.child(row);
-                                    }
+                                    // Without a grammar, colour coarse tokens in one text run so
+                                    // each line keeps its spacing and blank lines survive.
+                                    let comment_marker = if rust_like {
+                                        Some("//")
+                                    } else if py_like || toml_like {
+                                        Some("#")
+                                    } else {
+                                        None
+                                    };
+                                    let highlights =
+                                        fallback_preview_tokens(text, comment_marker, keywords)
+                                            .into_iter()
+                                            .filter_map(|(range, token)| {
+                                                let color = match token {
+                                                    FallbackPreviewToken::Keyword => kw_color,
+                                                    FallbackPreviewToken::String => str_color,
+                                                    FallbackPreviewToken::Number => num_color,
+                                                    FallbackPreviewToken::Comment => com_color,
+                                                }?;
+                                                Some((range, gpui::HighlightStyle::color(color)))
+                                            })
+                                            .collect::<Vec<_>>();
+                                    container = container.child(
+                                        gpui::StyledText::new(gpui::SharedString::from(
+                                            text.to_owned(),
+                                        ))
+                                        .with_highlights(highlights),
+                                    );
                                 }
 
                                 container.into_any_element()
@@ -2503,5 +2475,27 @@ impl Render for OverlayView {
         // Empty overlay using design tokens
         nucleotide_logging::debug!("DIAG: Render overlay branch: none");
         div().size_0().into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FallbackPreviewToken::*, fallback_preview_tokens};
+
+    #[test]
+    fn fallback_preview_tokens_use_byte_offsets_across_lines() {
+        let text = "let é = \"a b\"; // 42\n\nfn x1 7";
+        assert_eq!(
+            fallback_preview_tokens(text, Some("//"), &["let", "fn"]),
+            vec![
+                (0..3, Keyword),
+                (9..14, String),
+                (16..21, Comment),
+                (23..25, Keyword),
+                (29..30, Number),
+            ]
+        );
+        assert_eq!(&text[9..14], "\"a b\"");
+        assert_eq!(&text[16..21], "// 42");
     }
 }
